@@ -13,9 +13,17 @@ import {
   Percent,
   Lock,
   UserCheck,
+  ScrollText,
+  Pencil,
+  RotateCcw,
+  Plus,
+  Trash2,
+  Save,
+  X,
 } from 'lucide-react';
-import { ERPData, FinancialStatements } from '../types/erp';
+import { CalkNoteSection, ERPData, FinancialStatements } from '../types/erp';
 import { erpService, formatDate, formatUserRoleLabel } from '../services/erpStore';
+import { downloadFinancialStatementsExcel } from '../utils/excelExporter';
 import { useApp } from '../context/AppContext';
 import { ExtractExcelWorkspace } from './ExtractExcelWorkspace';
 import { AccessRestrictedView } from './AccessRestrictedView';
@@ -24,20 +32,68 @@ interface ReportsViewProps {
   data?: ERPData;
   finStatements: FinancialStatements;
   onOpenCapital?: () => void;
+  onRefreshData?: () => void;
 }
 
-export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, onOpenCapital }) => {
+export const ReportsView: React.FC<ReportsViewProps> = ({
+  data,
+  finStatements,
+  onOpenCapital,
+  onRefreshData,
+}) => {
   const { t, formatCurrency, language, hasPermission, currentUser } = useApp();
   const canExportExcel = hasPermission('EXPORT_EXCEL');
   const canManageCapital = hasPermission('MANAGE_CAPITAL_EQUITY');
+  const canEditCalk =
+    currentUser?.role === 'OWNER' ||
+    currentUser?.role === 'TREASURER' ||
+    hasPermission('MANAGE_MANUAL_JOURNAL_VOID');
+
   const [reportMode, setReportMode] = React.useState<'STATEMENTS' | 'EXCEL_EXTRACT'>('STATEMENTS');
   const [showDiscountGuide, setShowDiscountGuide] = React.useState<boolean>(false);
+  const [isExportingStatements, setIsExportingStatements] = React.useState<boolean>(false);
+  const [exportFeedback, setExportFeedback] = React.useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [editingNoteKey, setEditingNoteKey] = React.useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = React.useState<string>('');
+  const [draftNarrative, setDraftNarrative] = React.useState<string>('');
+  const [showAddCustomNote, setShowAddCustomNote] = React.useState<boolean>(false);
+  const [newCustomTitle, setNewCustomTitle] = React.useState<string>('');
+  const [newCustomContent, setNewCustomContent] = React.useState<string>('');
+  const [confirmDeleteCustomId, setConfirmDeleteCustomId] = React.useState<string | null>(null);
+  const [calkFeedback, setCalkFeedback] = React.useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   const resolvedData = data || erpService.getData();
   const { incomeStatement, equityStatement, balanceSheet } = finStatements;
   const discountReport = React.useMemo(
     () => erpService.getDiscountSummaryReport(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [resolvedData.journalEntries, resolvedData.salesOrders, resolvedData.receivables, resolvedData.payables, resolvedData.purchaseOrders]
+  );
+
+  const calkDataset = React.useMemo(
+    () => erpService.buildFinancialStatementsCalkDataset(language),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      language,
+      resolvedData.journalEntries,
+      resolvedData.chartOfAccounts,
+      resolvedData.receivables,
+      resolvedData.payables,
+      resolvedData.fixedAssets,
+      resolvedData.prepaidInsurances,
+      resolvedData.products,
+      resolvedData.inventoryBatches,
+      resolvedData.calkSectionOverrides,
+      resolvedData.calkCustomNotes,
+      resolvedData.pettyCashConfig,
+    ]
   );
 
   const auditTrailSummary = React.useMemo(() => {
@@ -72,8 +128,158 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
     window.print();
   };
 
+  const handleExportStatementsExcel = async () => {
+    if (!canExportExcel) {
+      setExportFeedback({
+        type: 'error',
+        text:
+          language === 'id'
+            ? 'Izin Extract Excel belum aktif untuk akun ini. Hubungi Pemilik untuk mengaktifkan izin Extract Excel.'
+            : 'Excel export permission is not enabled for this account.',
+      });
+      return;
+    }
+    try {
+      setIsExportingStatements(true);
+      setExportFeedback(null);
+      const res = await downloadFinancialStatementsExcel(calkDataset, language);
+      setExportFeedback({
+        type: 'success',
+        text:
+          language === 'id'
+            ? `Laporan Keuangan & CALK "${res.filename}" berhasil diekspor (${res.sheetCount} sheet terpisah: Laba Rugi, Perubahan Ekuitas, Posisi Keuangan, dan ${res.noteCount} Catatan CALK).`
+            : `Financial Statements & CALK "${res.filename}" exported (${res.sheetCount} sheets, ${res.noteCount} notes).`,
+      });
+    } catch (err) {
+      setExportFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : language === 'id'
+            ? 'Gagal mengekspor Laporan Keuangan & CALK ke Excel.'
+            : 'Failed to export Financial Statements & CALK to Excel.',
+      });
+    } finally {
+      setIsExportingStatements(false);
+    }
+  };
+
+  const handleStartEditNote = (note: CalkNoteSection) => {
+    setEditingNoteKey(note.key);
+    setDraftTitle(note.title);
+    setDraftNarrative(note.effectiveNarrative);
+    setCalkFeedback(null);
+  };
+
+  const handleCancelEditNote = () => {
+    setEditingNoteKey(null);
+    setDraftTitle('');
+    setDraftNarrative('');
+  };
+
+  const handleSaveEditNote = (note: CalkNoteSection) => {
+    try {
+      if (note.isCustom && note.customNoteId) {
+        erpService.updateCalkCustomNote(note.customNoteId, draftTitle, draftNarrative);
+      } else {
+        erpService.saveCalkNarrativeOverride(note.key, draftNarrative);
+      }
+      setEditingNoteKey(null);
+      setCalkFeedback({
+        type: 'success',
+        text:
+          language === 'id'
+            ? `Catatan ${note.noteNumber} berhasil disimpan ke pembukuan.`
+            : `Note ${note.noteNumber} saved.`,
+      });
+      onRefreshData?.();
+    } catch (err) {
+      setCalkFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan catatan CALK.',
+      });
+    }
+  };
+
+  const handleResetStandardNote = (note: CalkNoteSection) => {
+    try {
+      erpService.resetCalkNarrativeOverride(note.key);
+      if (editingNoteKey === note.key) {
+        setEditingNoteKey(null);
+      }
+      setCalkFeedback({
+        type: 'success',
+        text:
+          language === 'id'
+            ? `Narasi Catatan ${note.noteNumber} dikembalikan ke narasi otomatis SAK EMKM.`
+            : `Note ${note.noteNumber} reset to default SAK EMKM narrative.`,
+      });
+      onRefreshData?.();
+    } catch (err) {
+      setCalkFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal mereset narasi CALK.',
+      });
+    }
+  };
+
+  const handleCreateCustomNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      erpService.addCalkCustomNote(newCustomTitle, newCustomContent);
+      setNewCustomTitle('');
+      setNewCustomContent('');
+      setShowAddCustomNote(false);
+      setCalkFeedback({
+        type: 'success',
+        text:
+          language === 'id'
+            ? 'Catatan kustom manajemen berhasil ditambahkan ke CALK.'
+            : 'Custom management note added to CALK.',
+      });
+      onRefreshData?.();
+    } catch (err) {
+      setCalkFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menambah catatan CALK.',
+      });
+    }
+  };
+
+  const handleDeleteCustomNote = (customNoteId: string) => {
+    try {
+      erpService.deleteCalkCustomNote(customNoteId);
+      setConfirmDeleteCustomId(null);
+      if (editingNoteKey === `CUSTOM_${customNoteId}`) {
+        setEditingNoteKey(null);
+      }
+      setCalkFeedback({
+        type: 'success',
+        text:
+          language === 'id'
+            ? 'Catatan kustom CALK berhasil dihapus.'
+            : 'Custom CALK note deleted.',
+      });
+      onRefreshData?.();
+    } catch (err) {
+      setCalkFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menghapus catatan CALK.',
+      });
+    }
+  };
+
   const handleExportCSV = () => {
-    const rows = [
+    const csvEscape = (v: string | number) => {
+      const s = String(v);
+      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+
+    const rows: (string | number)[][] = [
       [language === 'id' ? 'LAPORAN LABA RUGI SAK EMKM' : 'SAK EMKM INCOME STATEMENT'],
       [language === 'id' ? 'Pos Akun' : 'Account Item', language === 'id' ? 'Nominal (Rp)' : 'Amount (IDR)'],
       [t.reports.revenueSection, incomeStatement.totalRevenue],
@@ -84,6 +290,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
       [],
       [language === 'id' ? 'LAPORAN PERUBAHAN EKUITAS SAK EMKM' : 'STATEMENT OF CHANGES IN EQUITY'],
       [language === 'id' ? 'Modal Disetor Awal' : 'Beginning Capital', equityStatement.initialCapital],
+      [language === 'id' ? 'Penambahan Modal Disetor' : 'Additional Capital', equityStatement.additionalCapital || 0],
       [language === 'id' ? 'Laba Ditahan Awal' : 'Beginning Retained Earnings', equityStatement.initialRetained],
       [language === 'id' ? 'Laba Bersih Periode Berjalan' : 'Net Income', equityStatement.netIncome],
       [language === 'id' ? 'Prive Pemilik' : 'Drawings', equityStatement.prive],
@@ -96,6 +303,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
       [t.reports.totalLiabilitiesEquity, balanceSheet.totalLiabAndEquity],
       [t.reports.balanceStatus, balanceSheet.isBalanced ? 'SEIMBANG' : 'SELISIH'],
       [],
+      [language === 'id' ? 'CATATAN ATAS LAPORAN KEUANGAN (CALK) — SAK EMKM' : 'NOTES TO FINANCIAL STATEMENTS (CALK) — SAK EMKM'],
+    ];
+
+    for (const note of calkDataset.notes) {
+      rows.push([`${language === 'id' ? 'Catatan' : 'Note'} ${note.noteNumber}. ${note.title}`]);
+      rows.push([note.effectiveNarrative]);
+      for (const tbl of note.tables) {
+        rows.push([tbl.title]);
+        rows.push(tbl.headers);
+        for (const r of tbl.rows) {
+          rows.push(r);
+        }
+        if (tbl.totalRow) {
+          rows.push(tbl.totalRow);
+        }
+      }
+      rows.push([]);
+    }
+
+    rows.push(
       [language === 'id' ? 'JEJAK PENGINPUT TRANSAKSI (PEMILIK VS KARYAWAN)' : 'TRANSACTION CREATOR AUDIT TRAIL'],
       [
         language === 'id' ? 'Tanggal' : 'Date',
@@ -111,27 +338,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
         return [
           formatDate(je.date),
           je.refNo,
-          `"${(je.memo || '-').replace(/"/g, '""')}"`,
+          je.memo || '-',
           nominal,
-          `"${(je.createdByName || 'Pemilik Usaha').replace(/"/g, '""')}"`,
+          je.createdByName || 'Pemilik Usaha',
           roleLabel,
         ];
-      }),
-    ];
-
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      rows.map((e) => e.join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `Laporan_Keuangan_SAK_EMKM_${new Date().toISOString().split('T')[0]}.csv`
+      })
     );
+
+    const csvContent = '\uFEFF' + rows.map((row) => row.map(csvEscape).join(',')).join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Laporan_Keuangan_CALK_SAK_EMKM_${new Date().toISOString().split('T')[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -159,7 +383,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
                   : 'text-slate-600 dark:text-[#E2E8F0] hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {language === 'id' ? 'Laporan SAK EMKM' : 'SAK EMKM Reports'}
+              {language === 'id' ? 'Laporan SAK EMKM & CALK' : 'SAK EMKM & CALK'}
             </button>
             <button
               type="button"
@@ -171,7 +395,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
               }`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{language === 'id' ? 'Extract Excel (.xlsx)' : 'Extract Excel (.xlsx)'}</span>
+              <span>{language === 'id' ? 'Workspace Extract Excel' : 'Extract Excel Workspace'}</span>
               {!canExportExcel && <Lock className="w-3 h-3 text-slate-400" />}
             </button>
           </div>
@@ -179,6 +403,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
           {reportMode === 'STATEMENTS' && (
             <>
               <button
+                type="button"
+                onClick={handleExportStatementsExcel}
+                disabled={isExportingStatements}
+                className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg inline-flex items-center gap-1.5 transition shadow-xs cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>
+                  {isExportingStatements
+                    ? language === 'id'
+                      ? 'Menyiapkan Excel...'
+                      : 'Exporting...'
+                    : language === 'id'
+                    ? 'Ekspor Excel (.xlsx)'
+                    : 'Export Excel (.xlsx)'}
+                </span>
+                {!canExportExcel && <Lock className="w-3 h-3 text-emerald-100" />}
+              </button>
+              <button
+                type="button"
                 onClick={handleExportCSV}
                 className="px-3 py-1.5 text-xs font-semibold bg-white dark:bg-[#111827] text-slate-700 dark:text-[#E2E8F0] border border-slate-200 dark:border-[#334155] rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition shadow-xs cursor-pointer"
               >
@@ -186,6 +429,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
                 <span>{language === 'id' ? 'Unduh CSV' : 'Export CSV'}</span>
               </button>
               <button
+                type="button"
                 onClick={handlePrint}
                 className="px-3.5 py-1.5 text-xs font-bold bg-[#ED1C24] hover:bg-[#C81018] text-white rounded-lg inline-flex items-center gap-1.5 transition shadow-xs cursor-pointer"
               >
@@ -196,6 +440,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
           )}
         </div>
       </div>
+
+      {reportMode === 'STATEMENTS' && exportFeedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 no-print ${
+            exportFeedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-[#0F172A] border-emerald-200 dark:border-[#334155] text-emerald-800 dark:text-[#34D399]'
+              : 'bg-rose-50 dark:bg-[#0F172A] border-rose-200 dark:border-[#334155] text-rose-800 dark:text-[#F87171]'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {exportFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-[#34D399]" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-[#F87171]" />
+            )}
+            <span>{exportFeedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportFeedback(null)}
+            className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {reportMode === 'EXCEL_EXTRACT' ? (
         canExportExcel ? (
@@ -651,6 +922,365 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ data, finStatements, o
                 )}
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* SECTION 4: CATATAN ATAS LAPORAN KEUANGAN (CALK) — SAK EMKM */}
+        <div className="rounded-xl border border-slate-200 dark:border-[#334155] p-5 sm:p-6 bg-slate-50/40 dark:bg-[#111827] space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-[#334155]">
+            <div className="flex items-start gap-2.5">
+              <ScrollText className="w-4 h-4 text-[#ED1C24] shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-[#F1F5F9]">
+                  4.{' '}
+                  {language === 'id'
+                    ? 'Catatan Atas Laporan Keuangan (CALK) — SAK EMKM'
+                    : 'Notes to Financial Statements (CALK) — SAK EMKM'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-[#CBD5E1] mt-0.5">
+                  {language === 'id'
+                    ? `${calkDataset.notes.length} catatan pengungkapan kebijakan akuntansi, rincian pos neraca/laba rugi, dan catatan manajemen (${calkDataset.periodLabel}).`
+                    : `${calkDataset.notes.length} accounting policy and line-item disclosure notes (${calkDataset.periodLabel}).`}
+                </p>
+              </div>
+            </div>
+
+            {canEditCalk && (
+              <div className="flex items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddCustomNote((v) => !v);
+                    setCalkFeedback(null);
+                  }}
+                  className="px-3 py-1.5 text-xs font-bold bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-lg inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {language === 'id' ? 'Tambah Catatan Kustom' : 'Add Custom Note'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {calkFeedback && (
+            <div
+              className={`p-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 no-print ${
+                calkFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-[#0F172A] border-emerald-200 dark:border-[#334155] text-emerald-800 dark:text-[#34D399]'
+                  : 'bg-rose-50 dark:bg-[#0F172A] border-rose-200 dark:border-[#334155] text-rose-800 dark:text-[#F87171]'
+              }`}
+            >
+              <span>{calkFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setCalkFeedback(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {showAddCustomNote && canEditCalk && (
+            <form
+              onSubmit={handleCreateCustomNote}
+              className="rounded-xl border border-slate-300 dark:border-[#334155] bg-white dark:bg-[#0F172A] p-4 space-y-3 no-print"
+            >
+              <div className="text-xs font-bold text-slate-900 dark:text-[#F1F5F9]">
+                {language === 'id'
+                  ? 'Tambah Catatan Tambahan Manajemen (CALK)'
+                  : 'Add Custom Management Note'}
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#E2E8F0] mb-1">
+                  {language === 'id' ? 'Judul Catatan' : 'Note Title'}
+                </label>
+                <input
+                  type="text"
+                  value={newCustomTitle}
+                  onChange={(e) => setNewCustomTitle(e.target.value)}
+                  placeholder={
+                    language === 'id'
+                      ? 'Misal: Peristiwa Setelah Tanggal Neraca / Komitmen Pemilik'
+                      : 'e.g., Subsequent Events / Owner Commitments'
+                  }
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#111827] text-slate-900 dark:text-[#F1F5F9]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#E2E8F0] mb-1">
+                  {language === 'id' ? 'Isi Pengungkapan' : 'Disclosure Content'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={newCustomContent}
+                  onChange={(e) => setNewCustomContent(e.target.value)}
+                  placeholder={
+                    language === 'id'
+                      ? 'Tuliskan pengungkapan atau catatan tambahan untuk laporan keuangan periode berjalan...'
+                      : 'Write disclosure notes for the current reporting period...'
+                  }
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#111827] text-slate-900 dark:text-[#F1F5F9]"
+                  required
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddCustomNote(false);
+                    setNewCustomTitle('');
+                    setNewCustomContent('');
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  {language === 'id' ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{language === 'id' ? 'Simpan Catatan' : 'Save Note'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="space-y-4">
+            {calkDataset.notes.map((note) => {
+              const isEditingThis = editingNoteKey === note.key;
+              return (
+                <div
+                  key={note.key}
+                  className="rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#0F172A] p-4 sm:p-5 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#334155]">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#F1F5F9]">
+                        <span className="font-mono text-[#ED1C24] mr-1.5">
+                          {language === 'id' ? `Catatan ${note.noteNumber}.` : `Note ${note.noteNumber}.`}
+                        </span>
+                        {note.title}
+                      </h4>
+                      {note.isEdited && !note.isCustom && (
+                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          · {language === 'id' ? 'Narasi Disesuaikan' : 'Custom Narrative'}
+                        </span>
+                      )}
+                      {note.isCustom && (
+                        <span className="text-[10px] font-semibold text-blue-700 dark:text-sky-300">
+                          · {language === 'id' ? 'Catatan Tambahan' : 'Custom Note'}
+                        </span>
+                      )}
+                    </div>
+
+                    {canEditCalk && !isEditingThis && (
+                      <div className="flex items-center gap-2 no-print shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditNote(note)}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-[#E2E8F0] bg-slate-100 dark:bg-[#111827] hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-[#334155] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>{language === 'id' ? 'Edit' : 'Edit'}</span>
+                        </button>
+
+                        {!note.isCustom && note.isEdited && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetStandardNote(note)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-[#111827] hover:bg-amber-100 dark:hover:bg-slate-800 border border-amber-200 dark:border-[#334155] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{language === 'id' ? 'Reset Default' : 'Reset'}</span>
+                          </button>
+                        )}
+
+                        {note.isCustom && note.customNoteId && (
+                          confirmDeleteCustomId === note.customNoteId ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomNote(note.customNoteId!)}
+                                className="px-2 py-1 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-md cursor-pointer"
+                              >
+                                {language === 'id' ? 'Konfirmasi Hapus' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCustomId(null)}
+                                className="px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                              >
+                                {language === 'id' ? 'Batal' : 'Cancel'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCustomId(note.customNoteId!)}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-[#F87171] bg-rose-50 dark:bg-[#111827] hover:bg-rose-100 dark:hover:bg-slate-800 border border-rose-200 dark:border-[#334155] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{language === 'id' ? 'Hapus' : 'Delete'}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {isEditingThis ? (
+                    <div className="space-y-2.5 no-print">
+                      {note.isCustom && (
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#E2E8F0] mb-1">
+                            {language === 'id' ? 'Judul Catatan' : 'Note Title'}
+                          </label>
+                          <input
+                            type="text"
+                            value={draftTitle}
+                            onChange={(e) => setDraftTitle(e.target.value)}
+                            className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#111827] text-slate-900 dark:text-[#F1F5F9]"
+                          />
+                        </div>
+                      )}
+                      <textarea
+                        rows={4}
+                        value={draftNarrative}
+                        onChange={(e) => setDraftNarrative(e.target.value)}
+                        className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-slate-300 dark:border-[#334155] bg-white dark:bg-[#111827] text-slate-900 dark:text-[#F1F5F9]"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={handleCancelEditNote}
+                          className="px-3 py-1 text-xs font-semibold text-slate-600 dark:text-[#E2E8F0] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                        >
+                          {language === 'id' ? 'Batal' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEditNote(note)}
+                          className="px-3 py-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{language === 'id' ? 'Simpan' : 'Save'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs leading-relaxed text-slate-700 dark:text-[#E2E8F0] whitespace-pre-line">
+                      {note.effectiveNarrative}
+                    </p>
+                  )}
+
+                  {note.tables.length > 0 && (
+                    <div className="space-y-3 pt-1">
+                      {note.tables.map((tbl, tIdx) => {
+                        const numSet = new Set(tbl.numericColIndices || []);
+                        const intSet = new Set(tbl.integerColIndices || []);
+                        return (
+                          <div
+                            key={`${note.key}-tbl-${tIdx}`}
+                            className="rounded-lg border border-slate-200 dark:border-[#334155] overflow-hidden"
+                          >
+                            <div className="px-3.5 py-2 bg-slate-100/80 dark:bg-[#111827] border-b border-slate-200 dark:border-[#334155] text-[11px] font-bold text-slate-800 dark:text-[#F1F5F9]">
+                              {tbl.title}
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs border-collapse">
+                                <thead>
+                                  <tr className="bg-slate-50 dark:bg-[#0F172A] text-slate-600 dark:text-[#CBD5E1] border-b border-slate-200 dark:border-[#334155] text-[11px] font-bold">
+                                    {tbl.headers.map((h, hIdx) => (
+                                      <th
+                                        key={hIdx}
+                                        className={`py-2 px-3 whitespace-nowrap ${
+                                          numSet.has(hIdx) || intSet.has(hIdx) ? 'text-right' : 'text-left'
+                                        }`}
+                                      >
+                                        {h}
+                                      </th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-[#334155] text-slate-700 dark:text-[#E2E8F0]">
+                                  {tbl.rows.map((r, rIdx) => (
+                                    <tr key={rIdx}>
+                                      {r.map((cellVal, cIdx) => {
+                                        const isNum = typeof cellVal === 'number';
+                                        const isCurrencyCol = numSet.has(cIdx);
+                                        const isIntCol = intSet.has(cIdx);
+                                        return (
+                                          <td
+                                            key={cIdx}
+                                            className={`py-2 px-3 ${
+                                              isNum
+                                                ? `text-right font-mono tabular-nums whitespace-nowrap ${
+                                                    cellVal < 0
+                                                      ? 'text-rose-600 dark:text-[#F87171]'
+                                                      : 'text-slate-900 dark:text-[#F1F5F9]'
+                                                  }`
+                                                : 'text-left leading-relaxed'
+                                            }`}
+                                          >
+                                            {isNum
+                                              ? isCurrencyCol
+                                                ? cellVal < 0
+                                                  ? `(${formatCurrency(Math.abs(cellVal))})`
+                                                  : formatCurrency(cellVal)
+                                                : isIntCol
+                                                ? cellVal.toLocaleString('id-ID')
+                                                : cellVal
+                                              : cellVal}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  ))}
+                                  {tbl.totalRow && tbl.totalRow.length > 0 && (
+                                    <tr className="bg-slate-50 dark:bg-[#111827] border-t border-slate-300 dark:border-[#334155] font-bold text-slate-900 dark:text-[#F1F5F9]">
+                                      {tbl.totalRow.map((totVal, cIdx) => {
+                                        const isNum = typeof totVal === 'number';
+                                        const isCurrencyCol = numSet.has(cIdx);
+                                        const isIntCol = intSet.has(cIdx);
+                                        return (
+                                          <td
+                                            key={cIdx}
+                                            className={`py-2 px-3 ${
+                                              isNum
+                                                ? 'text-right font-mono tabular-nums whitespace-nowrap'
+                                                : 'text-left'
+                                            }`}
+                                          >
+                                            {isNum
+                                              ? isCurrencyCol
+                                                ? totVal < 0
+                                                  ? `(${formatCurrency(Math.abs(totVal))})`
+                                                  : formatCurrency(totVal)
+                                                : isIntCol
+                                                ? totVal.toLocaleString('id-ID')
+                                                : totVal
+                                              : totVal}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 

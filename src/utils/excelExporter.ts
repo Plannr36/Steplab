@@ -4,6 +4,7 @@ import {
   ChronologicalEventRow,
   ExcelExportFilterOptions,
   FIFOCardResult,
+  FinancialStatementsCalkDataset,
   GeneralLedgerExportDataset,
   InventoryCogsExportDataset,
   JournalEntry,
@@ -1831,5 +1832,889 @@ export async function downloadChartOfAccountsExcel(
     groupCount: dataset.groups.length,
   };
 }
+
+function colIndexToLetter(colIdx1Based: number): string {
+  let temp = colIdx1Based;
+  let letter = '';
+  while (temp > 0) {
+    const rem = (temp - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    temp = Math.floor((temp - 1) / 26);
+  }
+  return letter;
+}
+
+function writeStatementHeaderBanner(
+  ws: ExcelJS.Worksheet,
+  entityName: string,
+  sheetTitle: string,
+  periodLabel: string,
+  currencyLabel: string,
+  extractedAt: string,
+  colSpan: number,
+  language: 'id' | 'en'
+): number {
+  let rowIdx = 1;
+  const r1 = ws.getRow(rowIdx++);
+  r1.getCell(1).value = entityName;
+  r1.getCell(1).font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FF0F172A' } };
+  if (colSpan > 1) ws.mergeCells(r1.number, 1, r1.number, colSpan);
+
+  const r2 = ws.getRow(rowIdx++);
+  r2.getCell(1).value = sheetTitle;
+  r2.getCell(1).font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E293B' } };
+  if (colSpan > 1) ws.mergeCells(r2.number, 1, r2.number, colSpan);
+
+  const r3 = ws.getRow(rowIdx++);
+  r3.getCell(1).value = `${language === 'id' ? 'Periode' : 'Period'}: ${periodLabel}  |  ${currencyLabel}`;
+  r3.getCell(1).font = { name: 'Calibri', size: 10, color: { argb: 'FF475569' } };
+  if (colSpan > 1) ws.mergeCells(r3.number, 1, r3.number, colSpan);
+
+  const r4 = ws.getRow(rowIdx++);
+  r4.getCell(1).value = `${language === 'id' ? 'Diekstrak' : 'Extracted'}: ${extractedAt}  |  SAK EMKM IAI`;
+  r4.getCell(1).font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF64748B' } };
+  if (colSpan > 1) ws.mergeCells(r4.number, 1, r4.number, colSpan);
+
+  return rowIdx + 1;
+}
+
+function getBalanceSheetAccountCalkRef(code: string, language: 'id' | 'en'): string {
+  const prefix = language === 'id' ? 'Catatan' : 'Note';
+  if (code === '1-1001' || code === '1-1002' || code === '1-1007') return `${prefix} 3`;
+  if (code === '1-1003' || code === '1-1008') return `${prefix} 4`;
+  if (code === '1-1004' || code === '1-1006') return `${prefix} 5`;
+  if (code === '1-1005') return `${prefix} 6`;
+  if (code.startsWith('1-1')) return `${prefix} 3–6`;
+  if (code.startsWith('1-2')) return `${prefix} 7`;
+  if (code.startsWith('2-')) return `${prefix} 8`;
+  return `${prefix} 9`;
+}
+
+export async function buildFinancialStatementsWorkbook(
+  dataset: FinancialStatementsCalkDataset,
+  language: 'id' | 'en' = 'id'
+): Promise<ExcelJS.Workbook> {
+  const isId = language === 'id';
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'STEPLAB Accounting ERP';
+  wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
+
+  const { incomeStatement, equityStatement, balanceSheet } = dataset.statements;
+  const hasAct = (a: { balance: number; debit: number; credit: number }) =>
+    a.balance !== 0 || a.debit !== 0 || a.credit !== 0;
+
+  const incomeSheetName = isId ? 'Laba Rugi' : 'Income Statement';
+  const equitySheetName = isId ? 'Perubahan Ekuitas' : 'Changes in Equity';
+  const balanceSheetName = isId ? 'Posisi Keuangan' : 'Balance Sheet';
+  const calkSheetName = 'CALK';
+
+  // =========================================================================
+  // SHEET 1: LAPORAN LABA RUGI (SAK EMKM)
+  // =========================================================================
+  const wsIncome = wb.addWorksheet(incomeSheetName, {
+    views: [{ state: 'frozen', ySplit: 6 }],
+  });
+  let rIdx = writeStatementHeaderBanner(
+    wsIncome,
+    dataset.entityName,
+    isId ? 'LAPORAN LABA RUGI (SAK EMKM)' : 'INCOME STATEMENT (SAK EMKM)',
+    dataset.periodLabel,
+    dataset.currencyLabel,
+    dataset.extractedAt,
+    4,
+    language
+  );
+
+  const incHdr = wsIncome.getRow(rIdx++);
+  const incCols = isId
+    ? ['Kode Akun', 'Pos Laporan / Nama Akun', 'Ref. CALK', 'Jumlah (Rp)']
+    : ['Account Code', 'Statement Line / Account Name', 'CALK Ref.', 'Amount (IDR)'];
+  incCols.forEach((h, i) => {
+    const c = incHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    c.alignment = { horizontal: i === 3 ? 'right' : i === 0 || i === 2 ? 'center' : 'left', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+  incHdr.height = 24;
+
+  const writeIncomeSectionHeader = (label: string) => {
+    const r = wsIncome.getRow(rIdx++);
+    r.getCell(1).value = label;
+    wsIncome.mergeCells(r.number, 1, r.number, 4);
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.border = THIN_BORDER;
+    }
+    r.height = 20;
+  };
+
+  const writeIncomeSubtotal = (label: string, formula: string, cachedResult: number, highlight = false) => {
+    const r = wsIncome.getRow(rIdx++);
+    r.getCell(2).value = label;
+    r.getCell(4).value = { formula, result: cachedResult };
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: highlight ? 'FFE0F2FE' : 'FFF8FAFC' } };
+      cell.border = SUMMARY_BORDER;
+      if (c === 4) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+    r.height = 22;
+    return r.number;
+  };
+
+  // 1A. Pendapatan Usaha
+  writeIncomeSectionHeader(isId ? 'PENDAPATAN USAHA' : 'OPERATING REVENUE');
+  const activeRev = incomeStatement.revenueAccounts.filter(hasAct);
+  const revStart = rIdx;
+  if (activeRev.length === 0) {
+    const r = wsIncome.getRow(rIdx++);
+    r.getCell(1).value = '-';
+    r.getCell(2).value = isId ? 'Belum ada pendapatan tercatat' : 'No revenue recorded';
+    r.getCell(3).value = isId ? 'Catatan 10' : 'Note 10';
+    r.getCell(4).value = 0;
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+      if (c === 4) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+  } else {
+    for (const a of activeRev) {
+      const r = wsIncome.getRow(rIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = isId ? 'Catatan 10' : 'Note 10';
+      r.getCell(4).value = a.balance;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: a.balance < 0 ? 'FFBE123C' : 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+  }
+  const revEnd = rIdx - 1;
+  const revTotalRow = writeIncomeSubtotal(
+    isId ? 'Jumlah Pendapatan Bersih' : 'Total Net Revenue',
+    `SUM(D${revStart}:D${revEnd})`,
+    incomeStatement.totalRevenue
+  );
+
+  rIdx++;
+
+  // 1B. Beban Pokok Penjualan (HPP)
+  writeIncomeSectionHeader(isId ? 'BEBAN POKOK PENJUALAN (HPP)' : 'COST OF GOODS SOLD (COGS)');
+  const activeCogs = incomeStatement.cogsAccounts.filter(hasAct);
+  const cogsStart = rIdx;
+  if (activeCogs.length === 0) {
+    const r = wsIncome.getRow(rIdx++);
+    r.getCell(1).value = '-';
+    r.getCell(2).value = isId ? 'Belum ada HPP tercatat' : 'No COGS recorded';
+    r.getCell(3).value = isId ? 'Catatan 11' : 'Note 11';
+    r.getCell(4).value = 0;
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+      if (c === 4) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+  } else {
+    for (const a of activeCogs) {
+      const signedVal = a.normal === 'CREDIT' ? -a.balance : a.balance;
+      const r = wsIncome.getRow(rIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = isId ? 'Catatan 11' : 'Note 11';
+      r.getCell(4).value = signedVal;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: signedVal < 0 ? 'FF047857' : 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+  }
+  const cogsEnd = rIdx - 1;
+  const cogsTotalRow = writeIncomeSubtotal(
+    isId ? 'Jumlah Beban Pokok Bersih' : 'Total Net COGS',
+    `SUM(D${cogsStart}:D${cogsEnd})`,
+    incomeStatement.totalCOGS
+  );
+
+  // Laba Kotor
+  const grossProfitRow = writeIncomeSubtotal(
+    isId ? 'LABA KOTOR' : 'GROSS PROFIT',
+    `D${revTotalRow}-D${cogsTotalRow}`,
+    incomeStatement.grossProfit,
+    true
+  );
+
+  rIdx++;
+
+  // 1C. Beban Operasional
+  writeIncomeSectionHeader(isId ? 'BEBAN OPERASIONAL & USAHA' : 'OPERATING EXPENSES');
+  const activeExp = incomeStatement.expenseAccounts.filter(hasAct);
+  const expStart = rIdx;
+  if (activeExp.length === 0) {
+    const r = wsIncome.getRow(rIdx++);
+    r.getCell(1).value = '-';
+    r.getCell(2).value = isId ? 'Belum ada beban operasional tercatat' : 'No operating expenses recorded';
+    r.getCell(3).value = isId ? 'Catatan 11' : 'Note 11';
+    r.getCell(4).value = 0;
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+      if (c === 4) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+  } else {
+    for (const a of activeExp) {
+      const r = wsIncome.getRow(rIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = isId ? 'Catatan 11' : 'Note 11';
+      r.getCell(4).value = a.balance;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+  }
+  const expEnd = rIdx - 1;
+  const expTotalRow = writeIncomeSubtotal(
+    isId ? 'Jumlah Beban Operasional' : 'Total Operating Expenses',
+    `SUM(D${expStart}:D${expEnd})`,
+    incomeStatement.totalExpenses
+  );
+
+  // Laba Bersih Final Row
+  const netIncRow = wsIncome.getRow(rIdx++);
+  netIncRow.getCell(2).value = isId ? 'LABA (RUGI) BERSIH PERIODE BERJALAN' : 'NET INCOME (LOSS) FOR THE PERIOD';
+  netIncRow.getCell(3).value = isId ? 'Catatan 10–11' : 'Notes 10–11';
+  netIncRow.getCell(4).value = {
+    formula: `D${grossProfitRow}-D${expTotalRow}`,
+    result: incomeStatement.netIncome,
+  };
+  for (let c = 1; c <= 4; c++) {
+    const cell = netIncRow.getCell(c);
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    cell.border = THIN_BORDER;
+    if (c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    if (c === 4) {
+      cell.numFmt = NUM_FMT_DECIMAL_2;
+      cell.alignment = { horizontal: 'right', vertical: 'middle' };
+    }
+  }
+  netIncRow.height = 24;
+  const netIncomeRowNumber = netIncRow.number;
+
+  [15, 48, 16, 22].forEach((w, i) => {
+    wsIncome.getColumn(i + 1).width = w;
+  });
+
+  // =========================================================================
+  // SHEET 2: LAPORAN PERUBAHAN EKUITAS (SAK EMKM)
+  // =========================================================================
+  const wsEquity = wb.addWorksheet(equitySheetName, {
+    views: [{ state: 'frozen', ySplit: 6 }],
+  });
+  let eqIdx = writeStatementHeaderBanner(
+    wsEquity,
+    dataset.entityName,
+    isId ? 'LAPORAN PERUBAHAN EKUITAS (SAK EMKM)' : 'STATEMENT OF CHANGES IN EQUITY (SAK EMKM)',
+    dataset.periodLabel,
+    dataset.currencyLabel,
+    dataset.extractedAt,
+    3,
+    language
+  );
+
+  const eqHdr = wsEquity.getRow(eqIdx++);
+  const eqCols = isId
+    ? ['Komponen Ekuitas Pemilik', 'Ref. CALK', 'Jumlah (Rp)']
+    : ['Owner Equity Component', 'CALK Ref.', 'Amount (IDR)'];
+  eqCols.forEach((h, i) => {
+    const c = eqHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    c.alignment = { horizontal: i === 2 ? 'right' : i === 1 ? 'center' : 'left', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+  eqHdr.height = 24;
+
+  const writeEqRow = (
+    label: string,
+    calkRef: string,
+    value: ExcelJS.CellValue,
+    style: 'NORMAL' | 'SUBTOTAL' | 'GRAND' = 'NORMAL'
+  ): number => {
+    const r = wsEquity.getRow(eqIdx++);
+    r.getCell(1).value = label;
+    r.getCell(2).value = calkRef;
+    r.getCell(3).value = value;
+    for (let c = 1; c <= 3; c++) {
+      const cell = r.getCell(c);
+      cell.border = style === 'SUBTOTAL' ? SUMMARY_BORDER : THIN_BORDER;
+      if (style === 'GRAND') {
+        cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      } else if (style === 'SUBTOTAL') {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+      } else {
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+      }
+      if (c === 2) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      if (c === 3) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+    r.height = style === 'GRAND' ? 24 : 21;
+    return r.number;
+  };
+
+  const addCap = equityStatement.additionalCapital || 0;
+  const totalPaidIn = equityStatement.totalPaidInCapital ?? equityStatement.initialCapital + addCap;
+
+  const initCapRow = writeEqRow(
+    isId ? 'Modal Disetor Awal Usaha (3-1001)' : 'Initial Paid-in Capital (3-1001)',
+    isId ? 'Catatan 9' : 'Note 9',
+    equityStatement.initialCapital
+  );
+  const addCapRow = writeEqRow(
+    isId ? '(+) Penambahan Modal Disetor Periode Berjalan' : '(+) Additional Capital Contributed',
+    isId ? 'Catatan 9' : 'Note 9',
+    addCap
+  );
+  const totalPaidInRow = writeEqRow(
+    isId ? 'Total Modal Disetor' : 'Total Paid-in Capital',
+    isId ? 'Catatan 9' : 'Note 9',
+    { formula: `SUM(C${initCapRow}:C${addCapRow})`, result: totalPaidIn },
+    'SUBTOTAL'
+  );
+
+  eqIdx++;
+
+  const initRetRow = writeEqRow(
+    isId ? 'Saldo Laba Ditahan Awal (3-1002)' : 'Beginning Retained Earnings (3-1002)',
+    isId ? 'Catatan 9' : 'Note 9',
+    equityStatement.initialRetained
+  );
+  writeEqRow(
+    isId ? '(+) Laba (Rugi) Bersih Periode Berjalan' : '(+) Net Income (Loss) for the Period',
+    isId ? 'Catatan 10–11' : 'Notes 10–11',
+    {
+      formula: `'${incomeSheetName}'!D${netIncomeRowNumber}`,
+      result: equityStatement.netIncome,
+    }
+  );
+  const priveRow = writeEqRow(
+    isId ? '(-) Prive / Penarikan Pemilik (3-1003)' : '(-) Owner Drawings / Prive (3-1003)',
+    isId ? 'Catatan 9' : 'Note 9',
+    -Math.abs(equityStatement.prive)
+  );
+  const endingRetRow = writeEqRow(
+    isId ? 'Saldo Laba Ditahan Akhir' : 'Ending Retained Earnings',
+    isId ? 'Catatan 9' : 'Note 9',
+    { formula: `SUM(C${initRetRow}:C${priveRow})`, result: equityStatement.endingRetained },
+    'SUBTOTAL'
+  );
+
+  eqIdx++;
+
+  const endingEquityRowNumber = writeEqRow(
+    isId ? 'TOTAL EKUITAS AKHIR' : 'TOTAL ENDING EQUITY',
+    isId ? 'Catatan 9' : 'Note 9',
+    { formula: `C${totalPaidInRow}+C${endingRetRow}`, result: equityStatement.totalEquity },
+    'GRAND'
+  );
+
+  [52, 16, 24].forEach((w, i) => {
+    wsEquity.getColumn(i + 1).width = w;
+  });
+
+  // =========================================================================
+  // SHEET 3: LAPORAN POSISI KEUANGAN / NERACA (SAK EMKM)
+  // =========================================================================
+  const wsBalance = wb.addWorksheet(balanceSheetName, {
+    views: [{ state: 'frozen', ySplit: 6 }],
+  });
+  let bsIdx = writeStatementHeaderBanner(
+    wsBalance,
+    dataset.entityName,
+    isId ? 'LAPORAN POSISI KEUANGAN / NERACA (SAK EMKM)' : 'BALANCE SHEET / STATEMENT OF FINANCIAL POSITION',
+    dataset.periodLabel,
+    dataset.currencyLabel,
+    dataset.extractedAt,
+    4,
+    language
+  );
+
+  const bsHdr = wsBalance.getRow(bsIdx++);
+  const bsCols = isId
+    ? ['Kode Akun', 'Pos Neraca / Nama Akun', 'Ref. CALK', 'Jumlah (Rp)']
+    : ['Account Code', 'Balance Sheet Item / Account', 'CALK Ref.', 'Amount (IDR)'];
+  bsCols.forEach((h, i) => {
+    const c = bsHdr.getCell(i + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    c.alignment = { horizontal: i === 3 ? 'right' : i === 0 || i === 2 ? 'center' : 'left', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+  bsHdr.height = 24;
+
+  const writeBsSectionHeader = (label: string) => {
+    const r = wsBalance.getRow(bsIdx++);
+    r.getCell(1).value = label;
+    wsBalance.mergeCells(r.number, 1, r.number, 4);
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.border = THIN_BORDER;
+    }
+    r.height = 20;
+  };
+
+  const writeBsTotal = (
+    label: string,
+    formula: string,
+    cachedResult: number,
+    style: 'SUBTOTAL' | 'GRAND' = 'SUBTOTAL',
+    calkRef = ''
+  ): number => {
+    const r = wsBalance.getRow(bsIdx++);
+    r.getCell(2).value = label;
+    if (calkRef) r.getCell(3).value = calkRef;
+    r.getCell(4).value = { formula, result: cachedResult };
+    for (let c = 1; c <= 4; c++) {
+      const cell = r.getCell(c);
+      if (style === 'GRAND') {
+        cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+      } else {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        cell.border = SUMMARY_BORDER;
+      }
+      if (c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      if (c === 4) {
+        cell.numFmt = NUM_FMT_DECIMAL_2;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+    r.height = style === 'GRAND' ? 24 : 21;
+    return r.number;
+  };
+
+  // Aset Lancar
+  writeBsSectionHeader(isId ? 'ASET LANCAR' : 'CURRENT ASSETS');
+  const activeCurAssets = balanceSheet.assetAccounts.filter((a) => a.code.startsWith('1-1') && hasAct(a));
+  const curAssetsStart = bsIdx;
+  if (activeCurAssets.length === 0) {
+    const r = wsBalance.getRow(bsIdx++);
+    r.getCell(1).value = '-';
+    r.getCell(2).value = isId ? 'Tidak ada saldo aset lancar' : 'No current asset balances';
+    r.getCell(3).value = isId ? 'Catatan 3–6' : 'Notes 3–6';
+    r.getCell(4).value = 0;
+    for (let c = 1; c <= 4; c++) {
+      r.getCell(c).border = THIN_BORDER;
+      if (c === 4) r.getCell(c).numFmt = NUM_FMT_DECIMAL_2;
+    }
+  } else {
+    for (const a of activeCurAssets) {
+      const r = wsBalance.getRow(bsIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = getBalanceSheetAccountCalkRef(a.code, language);
+      r.getCell(4).value = a.balance;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: a.balance < 0 ? 'FFBE123C' : 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+  }
+  const curAssetsEnd = bsIdx - 1;
+  const totalCurVal = activeCurAssets.reduce((s, a) => s + a.balance, 0);
+  const totalCurAssetsRow = writeBsTotal(
+    isId ? 'Jumlah Aset Lancar' : 'Total Current Assets',
+    `SUM(D${curAssetsStart}:D${curAssetsEnd})`,
+    totalCurVal
+  );
+
+  // Aset Tidak Lancar
+  const activeNonCurAssets = balanceSheet.assetAccounts.filter((a) => a.code.startsWith('1-2') && hasAct(a));
+  let totalNonCurAssetsRow: number | null = null;
+  if (activeNonCurAssets.length > 0) {
+    writeBsSectionHeader(isId ? 'ASET TETAP, SDA & TAK BERWUJUD' : 'FIXED, NATURAL & INTANGIBLE ASSETS');
+    const nonCurStart = bsIdx;
+    for (const a of activeNonCurAssets) {
+      const r = wsBalance.getRow(bsIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = getBalanceSheetAccountCalkRef(a.code, language);
+      r.getCell(4).value = a.balance;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: a.balance < 0 ? 'FFBE123C' : 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+    const nonCurEnd = bsIdx - 1;
+    const totalNonCurVal = activeNonCurAssets.reduce((s, a) => s + a.balance, 0);
+    totalNonCurAssetsRow = writeBsTotal(
+      isId ? 'Nilai Buku Aset Tetap, SDA & Tak Berwujud' : 'Net Non-Current Assets',
+      `SUM(D${nonCurStart}:D${nonCurEnd})`,
+      totalNonCurVal
+    );
+  }
+
+  const totalAssetsRow = writeBsTotal(
+    isId ? 'TOTAL ASET' : 'TOTAL ASSETS',
+    totalNonCurAssetsRow ? `D${totalCurAssetsRow}+D${totalNonCurAssetsRow}` : `D${totalCurAssetsRow}`,
+    balanceSheet.totalAssets,
+    'GRAND'
+  );
+
+  bsIdx++;
+
+  // Liabilitas
+  writeBsSectionHeader(isId ? 'LIABILITAS' : 'LIABILITIES');
+  const activeLiab = balanceSheet.liabilityAccounts.filter(hasAct);
+  const liabStart = bsIdx;
+  if (activeLiab.length === 0) {
+    const r = wsBalance.getRow(bsIdx++);
+    r.getCell(1).value = '-';
+    r.getCell(2).value = isId ? 'Tidak ada liabilitas berjalan' : 'No liabilities';
+    r.getCell(3).value = isId ? 'Catatan 8' : 'Note 8';
+    r.getCell(4).value = 0;
+    for (let c = 1; c <= 4; c++) {
+      r.getCell(c).border = THIN_BORDER;
+      if (c === 4) r.getCell(c).numFmt = NUM_FMT_DECIMAL_2;
+    }
+  } else {
+    for (const a of activeLiab) {
+      const r = wsBalance.getRow(bsIdx++);
+      r.getCell(1).value = a.code;
+      r.getCell(2).value = a.name;
+      r.getCell(3).value = getBalanceSheetAccountCalkRef(a.code, language);
+      r.getCell(4).value = a.balance;
+      for (let c = 1; c <= 4; c++) {
+        const cell = r.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        cell.border = THIN_BORDER;
+        if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c === 4) {
+          cell.numFmt = NUM_FMT_DECIMAL_2;
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+      }
+    }
+  }
+  const liabEnd = bsIdx - 1;
+  const totalLiabRow = writeBsTotal(
+    isId ? 'Jumlah Liabilitas' : 'Total Liabilities',
+    `SUM(D${liabStart}:D${liabEnd})`,
+    balanceSheet.totalLiabilities
+  );
+
+  // Ekuitas
+  writeBsSectionHeader(isId ? 'EKUITAS PEMILIK' : 'OWNER EQUITY');
+  const eqLinkRow = wsBalance.getRow(bsIdx++);
+  eqLinkRow.getCell(1).value = '3-1000';
+  eqLinkRow.getCell(2).value = isId ? 'Modal Disetor & Saldo Laba Akhir' : 'Paid-in Capital & Ending Retained Earnings';
+  eqLinkRow.getCell(3).value = isId ? 'Catatan 9' : 'Note 9';
+  eqLinkRow.getCell(4).value = {
+    formula: `'${equitySheetName}'!C${endingEquityRowNumber}`,
+    result: balanceSheet.equity,
+  };
+  for (let c = 1; c <= 4; c++) {
+    const cell = eqLinkRow.getCell(c);
+    cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+    cell.border = THIN_BORDER;
+    if (c === 1 || c === 3) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    if (c === 4) {
+      cell.numFmt = NUM_FMT_DECIMAL_2;
+      cell.alignment = { horizontal: 'right', vertical: 'middle' };
+    }
+  }
+  const totalEqRow = writeBsTotal(
+    isId ? 'Jumlah Ekuitas' : 'Total Equity',
+    `D${eqLinkRow.number}`,
+    balanceSheet.equity
+  );
+
+  const totalLiabEqRow = writeBsTotal(
+    isId ? 'TOTAL LIABILITAS & EKUITAS' : 'TOTAL LIABILITIES & EQUITY',
+    `D${totalLiabRow}+D${totalEqRow}`,
+    balanceSheet.totalLiabAndEquity,
+    'GRAND'
+  );
+
+  bsIdx++;
+  const checkRow = wsBalance.getRow(bsIdx++);
+  checkRow.getCell(2).value = isId ? 'VERIFIKASI KESEIMBANGAN NERACA (ASET = LIABILITAS + EKUITAS)' : 'BALANCE SHEET CHECK';
+  checkRow.getCell(4).value = {
+    formula: `IF(ABS(D${totalAssetsRow}-D${totalLiabEqRow})<1,"${
+      isId ? 'SEIMBANG (D = K)' : 'BALANCED'
+    }","${isId ? 'SELISIH' : 'OUT OF BALANCE'}")`,
+    result: balanceSheet.isBalanced ? (isId ? 'SEIMBANG (D = K)' : 'BALANCED') : isId ? 'SELISIH' : 'OUT OF BALANCE',
+  };
+  for (let c = 1; c <= 4; c++) {
+    const cell = checkRow.getCell(c);
+    cell.font = {
+      name: 'Calibri',
+      size: 10,
+      bold: true,
+      color: { argb: balanceSheet.isBalanced ? 'FF065F46' : 'FF9F1239' },
+    };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: balanceSheet.isBalanced ? 'FFD1FAE5' : 'FFFFE4E6' },
+    };
+    cell.border = THIN_BORDER;
+    if (c === 4) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  }
+  checkRow.height = 22;
+
+  [15, 48, 16, 22].forEach((w, i) => {
+    wsBalance.getColumn(i + 1).width = w;
+  });
+
+  // =========================================================================
+  // SHEET 4: CATATAN ATAS LAPORAN KEUANGAN (CALK) — SAK EMKM
+  // =========================================================================
+  const wsCalk = wb.addWorksheet(calkSheetName, {
+    views: [{ state: 'frozen', ySplit: 5 }],
+  });
+  let calkIdx = writeStatementHeaderBanner(
+    wsCalk,
+    dataset.entityName,
+    isId
+      ? 'CATATAN ATAS LAPORAN KEUANGAN (CALK) — SAK EMKM'
+      : 'NOTES TO FINANCIAL STATEMENTS (CALK) — SAK EMKM',
+    dataset.periodLabel,
+    dataset.currencyLabel,
+    dataset.extractedAt,
+    7,
+    language
+  );
+
+  for (const note of dataset.notes) {
+    const statusTag = note.isCustom
+      ? isId
+        ? ' [Catatan Tambahan]'
+        : ' [Custom Note]'
+      : note.isEdited
+      ? isId
+        ? ' [Narasi Disesuaikan]'
+        : ' [Edited Narrative]'
+      : '';
+
+    const noteTitleRow = wsCalk.getRow(calkIdx++);
+    noteTitleRow.getCell(1).value = `${isId ? 'Catatan' : 'Note'} ${note.noteNumber}. ${note.title}${statusTag}`;
+    wsCalk.mergeCells(noteTitleRow.number, 1, noteTitleRow.number, 7);
+    for (let c = 1; c <= 7; c++) {
+      const cell = noteTitleRow.getCell(c);
+      cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      cell.border = THIN_BORDER;
+      cell.alignment = { horizontal: 'left', vertical: 'middle' };
+    }
+    noteTitleRow.height = 23;
+
+    // Narrative text block
+    const narRow = wsCalk.getRow(calkIdx++);
+    narRow.getCell(1).value = note.effectiveNarrative;
+    wsCalk.mergeCells(narRow.number, 1, narRow.number, 7);
+    for (let c = 1; c <= 7; c++) {
+      const cell = narRow.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF1E293B' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      cell.border = THIN_BORDER;
+      cell.alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
+    }
+    const paragraphs = note.effectiveNarrative.split('\n');
+    const estimatedLines = paragraphs.reduce((sum, p) => sum + Math.max(1, Math.ceil(p.length / 108)), 0);
+    narRow.height = Math.max(24, Math.min(280, estimatedLines * 15 + 8));
+
+    // Supporting Sub-Tables
+    for (const tbl of note.tables) {
+      const colCount = Math.max(1, tbl.headers.length);
+      const mergeSpan = Math.max(4, Math.min(7, colCount));
+
+      const tblTitleRow = wsCalk.getRow(calkIdx++);
+      tblTitleRow.getCell(1).value = tbl.title;
+      wsCalk.mergeCells(tblTitleRow.number, 1, tblTitleRow.number, mergeSpan);
+      for (let c = 1; c <= mergeSpan; c++) {
+        const cell = tblTitleRow.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.border = THIN_BORDER;
+      }
+      tblTitleRow.height = 20;
+
+      const tblHdrRow = wsCalk.getRow(calkIdx++);
+      const numSet = new Set(tbl.numericColIndices || []);
+      const intSet = new Set(tbl.integerColIndices || []);
+      tbl.headers.forEach((h, idx) => {
+        const cell = tblHdrRow.getCell(idx + 1);
+        cell.value = h;
+        cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF1E293B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+        cell.border = THIN_BORDER;
+        cell.alignment = {
+          horizontal: numSet.has(idx) || intSet.has(idx) ? 'right' : 'left',
+          vertical: 'middle',
+          wrapText: true,
+        };
+      });
+      tblHdrRow.height = 20;
+
+      const dataStartRow = calkIdx;
+      for (const rowValues of tbl.rows) {
+        const r = wsCalk.getRow(calkIdx++);
+        rowValues.forEach((val, idx) => {
+          const cell = r.getCell(idx + 1);
+          cell.value = val;
+          cell.font = {
+            name: 'Calibri',
+            size: 10,
+            color: { argb: typeof val === 'number' && val < 0 ? 'FFBE123C' : 'FF0F172A' },
+          };
+          cell.border = THIN_BORDER;
+          if (typeof val === 'number') {
+            cell.numFmt = intSet.has(idx) ? NUM_FMT_UNIT : NUM_FMT_DECIMAL_2;
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+          } else {
+            cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: idx === 1 || idx === 2 };
+          }
+        });
+      }
+      const dataEndRow = calkIdx - 1;
+
+      if (tbl.totalRow && tbl.totalRow.length > 0) {
+        const totRow = wsCalk.getRow(calkIdx++);
+        tbl.totalRow.forEach((val, idx) => {
+          const cell = totRow.getCell(idx + 1);
+          if (
+            typeof val === 'number' &&
+            tbl.rows.length > 0 &&
+            (numSet.has(idx) || intSet.has(idx))
+          ) {
+            const colLtr = colIndexToLetter(idx + 1);
+            cell.value = {
+              formula: `SUM(${colLtr}${dataStartRow}:${colLtr}${dataEndRow})`,
+              result: val,
+            };
+            cell.numFmt = intSet.has(idx) ? NUM_FMT_UNIT : NUM_FMT_DECIMAL_2;
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+          } else {
+            cell.value = val;
+            cell.alignment = {
+              horizontal: typeof val === 'number' ? 'right' : 'left',
+              vertical: 'middle',
+            };
+            if (typeof val === 'number') {
+              cell.numFmt = intSet.has(idx) ? NUM_FMT_UNIT : NUM_FMT_DECIMAL_2;
+            }
+          }
+          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.border = SUMMARY_BORDER;
+        });
+        totRow.height = 21;
+      }
+
+      calkIdx++; // spacing after table
+    }
+
+    calkIdx++; // spacing after note
+  }
+
+  [24, 34, 22, 18, 18, 18, 20].forEach((w, i) => {
+    wsCalk.getColumn(i + 1).width = w;
+  });
+
+  return wb;
+}
+
+export async function downloadFinancialStatementsExcel(
+  dataset: FinancialStatementsCalkDataset,
+  language: 'id' | 'en' = 'id'
+): Promise<{ filename: string; sheetCount: number; noteCount: number }> {
+  const wb = await buildFinancialStatementsWorkbook(dataset, language);
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const dateTag = new Date().toISOString().split('T')[0];
+  const filename = `Laporan_Keuangan_CALK_STEPLAB_${dateTag}.xlsx`;
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  return {
+    filename,
+    sheetCount: wb.worksheets.length,
+    noteCount: dataset.notes.length,
+  };
+}
+
 
 

@@ -72,6 +72,10 @@ import {
   ChronologicalEventRow,
   PettyCashFundingRequest,
   PettyCashFundingRequestType,
+  CalkCustomNote,
+  CalkNoteSection,
+  CalkSubTable,
+  FinancialStatementsCalkDataset,
 } from '../types/erp';
 import { STEPLAB_SEED_VERSION, buildChronologicalSeedState } from './masterSeedEngine';
 
@@ -9432,6 +9436,609 @@ export class ERPManager {
       totalTxCount: allRows.reduce((s, r) => s + r.txCount, 0),
       grandTotalDebitMutation: allRows.reduce((s, r) => s + r.debitMutation, 0),
       grandTotalCreditMutation: allRows.reduce((s, r) => s + r.creditMutation, 0),
+    };
+  }
+
+  private assertCalkEditPermission(): void {
+    const user = this.getCurrentUser();
+    if (!user || !user.isActive) {
+      throw new Error('Silakan masuk terlebih dahulu untuk mengubah Catatan Atas Laporan Keuangan (CALK).');
+    }
+    if (user.role === 'OWNER' || user.role === 'TREASURER') return;
+    if (this.hasPermission('MANAGE_MANUAL_JOURNAL_VOID', user)) return;
+    throw new Error('Mengubah narasi atau menambah catatan CALK hanya diizinkan untuk Pemilik atau Bendahara.');
+  }
+
+  public saveCalkNarrativeOverride(noteKey: string, narrative: string): void {
+    this.assertCalkEditPermission();
+    const cleaned = narrative.trim();
+    if (!cleaned) {
+      throw new Error('Isi narasi catatan CALK tidak boleh kosong.');
+    }
+    if (!this.data.calkSectionOverrides) {
+      this.data.calkSectionOverrides = {};
+    }
+    this.data.calkSectionOverrides[noteKey] = cleaned;
+    this.save();
+  }
+
+  public resetCalkNarrativeOverride(noteKey: string): void {
+    this.assertCalkEditPermission();
+    if (this.data.calkSectionOverrides && noteKey in this.data.calkSectionOverrides) {
+      delete this.data.calkSectionOverrides[noteKey];
+      this.save();
+    }
+  }
+
+  public addCalkCustomNote(title: string, content: string): CalkCustomNote {
+    this.assertCalkEditPermission();
+    const cleanTitle = title.trim();
+    const cleanContent = content.trim();
+    if (!cleanTitle || !cleanContent) {
+      throw new Error('Judul dan isi catatan CALK tambahan wajib diisi.');
+    }
+    const stamp = this.getActorStamp();
+    const note: CalkCustomNote = {
+      id: this.nextUid('CALK'),
+      title: cleanTitle,
+      content: cleanContent,
+      updatedAt: stamp.createdAtIso,
+      updatedByName: stamp.createdByName,
+    };
+    if (!this.data.calkCustomNotes) {
+      this.data.calkCustomNotes = [];
+    }
+    this.data.calkCustomNotes.push(note);
+    this.save();
+    return note;
+  }
+
+  public updateCalkCustomNote(id: string, title: string, content: string): CalkCustomNote {
+    this.assertCalkEditPermission();
+    const cleanTitle = title.trim();
+    const cleanContent = content.trim();
+    if (!cleanTitle || !cleanContent) {
+      throw new Error('Judul dan isi catatan CALK tambahan wajib diisi.');
+    }
+    const list = this.data.calkCustomNotes || [];
+    const idx = list.findIndex((n) => n.id === id);
+    if (idx < 0) {
+      throw new Error('Catatan kustom CALK tidak ditemukan.');
+    }
+    const stamp = this.getActorStamp();
+    const updated: CalkCustomNote = {
+      ...list[idx],
+      title: cleanTitle,
+      content: cleanContent,
+      updatedAt: stamp.createdAtIso,
+      updatedByName: stamp.createdByName,
+    };
+    list[idx] = updated;
+    this.data.calkCustomNotes = list;
+    this.save();
+    return updated;
+  }
+
+  public deleteCalkCustomNote(id: string): void {
+    this.assertCalkEditPermission();
+    const list = this.data.calkCustomNotes || [];
+    this.data.calkCustomNotes = list.filter((n) => n.id !== id);
+    this.save();
+  }
+
+  public buildFinancialStatementsCalkDataset(
+    language: 'id' | 'en' = 'id'
+  ): FinancialStatementsCalkDataset {
+    const isId = language === 'id';
+    const statements = this.getFinancialStatements();
+    const balances = statements.balances;
+    const discountReport = this.getDiscountSummaryReport();
+    const bounds = this.getExportDateBounds();
+    const user = this.getCurrentUser();
+    const overrides = this.data.calkSectionOverrides || {};
+    const customNotes = this.data.calkCustomNotes || [];
+    const pettyCash = this.getPettyCashState().config;
+    const receivables = this.data.receivables || [];
+    const payables = this.data.payables || [];
+    const fixedAssets = this.data.fixedAssets || [];
+    const prepaidPolicies = this.data.prepaidInsurances || [];
+    const products = this.data.products || [];
+    const batches = this.data.inventoryBatches || [];
+
+    const fmtRp = (val: number) =>
+      `Rp ${Math.round(val).toLocaleString('id-ID')}`;
+
+    const hasAct = (a: { balance: number; debit: number; credit: number }) =>
+      a.balance !== 0 || a.debit !== 0 || a.credit !== 0;
+
+    const now = new Date();
+    const extractedAt = `${now.toISOString().split('T')[0]} ${now.toTimeString().slice(0, 5)} WIB`;
+    const periodLabel = `${formatDate(bounds.minDate)} – ${formatDate(bounds.maxDate)}`;
+
+    const rawNotes: Omit<CalkNoteSection, 'effectiveNarrative' | 'isEdited'>[] = [];
+
+    // NOTE 1: INFORMASI UMUM ENTITAS
+    rawNotes.push({
+      noteNumber: 1,
+      key: 'NOTE_1',
+      title: isId
+        ? 'Informasi Umum Entitas & Dasar Penyusunan'
+        : 'General Entity Information & Basis of Preparation',
+      category: 'GENERAL',
+      defaultNarrative: isId
+        ? `STEPLAB merupakan usaha UMKM yang bergerak di bidang perdagangan ritel dan grosir alas kaki (sneakers, sepatu olahraga, sepatu formal, sandal, serta suku cadang sol) dan layanan perawatan sepatu profesional (shoe care & repair). Laporan keuangan ini disusun untuk periode ${periodLabel} dengan berpedoman pada Standar Akuntansi Keuangan Entitas Mikro, Kecil, dan Menengah (SAK EMKM) yang diterbitkan oleh Ikatan Akuntan Indonesia (IAI). Mata uang pelaporan adalah Rupiah (IDR) dan seluruh transaksi dicatat berdasarkan biaya historis dengan asumsi kelangsungan usaha.`
+        : `STEPLAB is an MSME retail and wholesale business specializing in footwear (sneakers, athletic shoes, formal shoes, sandals, and outsole parts) and professional shoe care services. These financial statements cover the period ${periodLabel} in accordance with SAK EMKM (Financial Accounting Standards for Micro, Small, and Medium Entities). The functional and reporting currency is Indonesian Rupiah (IDR), prepared under the historical cost basis.`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Profil Ringkas Pelaporan' : 'Reporting Profile',
+          headers: isId ? ['Keterangan', 'Informasi'] : ['Attribute', 'Detail'],
+          rows: [
+            [isId ? 'Nama Entitas' : 'Entity Name', 'STEPLAB — Toko Sepatu & Perawatan Alas Kaki'],
+            [isId ? 'Standar Pelaporan' : 'Reporting Framework', 'SAK EMKM (IAI)'],
+            [isId ? 'Periode Pembukuan' : 'Reporting Period', periodLabel],
+            [isId ? 'Mata Uang Pelaporan' : 'Reporting Currency', 'Rupiah (IDR)'],
+            [isId ? 'Metode Persediaan' : 'Inventory Method', 'Perpetual FIFO (First-In, First-Out)'],
+            [
+              isId ? 'Total Jurnal Tercatat' : 'Total Journal Entries',
+              `${this.data.journalEntries.length} ${isId ? 'jurnal berimbang' : 'balanced entries'}`,
+            ],
+          ],
+        },
+      ],
+    });
+
+    // NOTE 2: IKHTISAR KEBIJAKAN AKUNTANSI PENTING
+    const pettyMethodLabel =
+      pettyCash.method === 'IMPREST'
+        ? isId
+          ? 'Sistem Dana Tetap (Imprest Fund System)'
+          : 'Imprest Fund System'
+        : isId
+        ? 'Sistem Dana Berfluktuasi (Fluctuating Fund System)'
+        : 'Fluctuating Fund System';
+    rawNotes.push({
+      noteNumber: 2,
+      key: 'NOTE_2',
+      title: isId
+        ? 'Ikhtisar Kebijakan Akuntansi Penting'
+        : 'Summary of Significant Accounting Policies',
+      category: 'POLICY',
+      defaultNarrative: isId
+        ? `a) Dasar Pengakuan: Entitas mengakui transaksi secara akrual untuk penjualan kredit, piutang usaha, utang pemasok, beban dibayar di muka, serta penyusutan aset tetap.\nb) Kas & Kas Kecil: Kas di Tangan, Kas di Bank, dan Kas Kecil disajikan pada nilai nominal. Kas Kecil dikelola menggunakan ${pettyMethodLabel} dengan plafon ${fmtRp(pettyCash.ceilingAmount)}.\nc) Piutang Usaha & CKP: Piutang diakui sebesar nilai faktur bersih setelah diskon dagang. Penurunan nilai diukur melalui Cadangan Kerugian Piutang (1-1008).\nd) Persediaan: Persediaan dinilai menggunakan metode Perpetual FIFO berdasarkan biaya perolehan termasuk ongkos angkut pembelian dan dikurangi potongan faktur langsung.\ne) Aset Tetap & Penyusutan: Aset tetap diakui sebesar harga perolehan beserta biaya kapitalisasi dan disusutkan sistematis sesuai metode masing-masing aset (Garis Lurus, Saldo Menurun Ganda, Jam Kerja, atau Jumlah Angka Tahun).\nf) Pendapatan & Diskon: Pendapatan barang dan jasa diakui saat penyerahan barang/selesainya jasa. Diskon penjualan dicatat pada akun kontra 4-1003 dan diskon pembelian pada akun kontra HPP 5-1002.`
+        : `a) Basis of Recognition: Transactions are recognized under accrual principles for credit sales, payables, prepaids, and depreciation.\nb) Cash & Petty Cash: Stated at nominal value. Petty cash currently operates under the ${pettyMethodLabel} with a ceiling of ${fmtRp(pettyCash.ceilingAmount)}.\nc) Receivables & Allowance: Measured at net realizable value less Allowance for Doubtful Accounts (1-1008).\nd) Inventory: Valued under Perpetual FIFO.\ne) Fixed Assets: Recorded at acquisition cost plus capitalized charges and depreciated systematically.\nf) Revenue & Discounts: Recognized upon delivery/completion; discounts are tracked via contra accounts 4-1003 and 5-1002.`,
+      isCustom: false,
+      tables: [],
+    });
+
+    // NOTE 3: KAS, BANK & KAS KECIL
+    const cashAccounts = statements.balanceSheet.assetAccounts.filter(
+      (a) =>
+        (a.code === '1-1001' ||
+          a.code === '1-1002' ||
+          a.code === '1-1007' ||
+          a.name.toLowerCase().includes('kas') ||
+          a.name.toLowerCase().includes('bank')) &&
+        a.code.startsWith('1-1') &&
+        hasAct(a)
+    );
+    const totalCashEquivalent = cashAccounts.reduce((s, a) => s + a.balance, 0);
+    rawNotes.push({
+      noteNumber: 3,
+      key: 'NOTE_3',
+      title: isId ? 'Kas, Bank & Kas Kecil' : 'Cash, Bank & Petty Cash',
+      category: 'ASSET',
+      defaultNarrative: isId
+        ? `Saldo kas dan setara kas entitas pada akhir periode berjumlah ${fmtRp(totalCashEquivalent)}, terdiri dari kas operasional tunai di toko, saldo rekening bank usaha, serta dana kas kecil yang dikelola dengan metode ${pettyMethodLabel} (penanggung jawab: ${pettyCash.custodianName || 'Bendahara'}).`
+        : `Total cash and cash equivalents at period-end amounted to ${fmtRp(totalCashEquivalent)}, covering cash on hand, business bank accounts, and petty cash under ${pettyMethodLabel}.`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Rincian Saldo Kas & Bank' : 'Cash & Bank Breakdown',
+          headers: isId
+            ? ['Kode Akun', 'Nama Akun', 'Mutasi Debet (Rp)', 'Mutasi Kredit (Rp)', 'Saldo Akhir (Rp)']
+            : ['Account Code', 'Account Name', 'Debit Mutation', 'Credit Mutation', 'Ending Balance'],
+          rows: cashAccounts.map((a) => [a.code, a.name, a.debit, a.credit, a.balance]),
+          numericColIndices: [2, 3, 4],
+          totalRow: [
+            '',
+            isId ? 'Total Kas, Bank & Kas Kecil' : 'Total Cash & Bank',
+            cashAccounts.reduce((s, a) => s + a.debit, 0),
+            cashAccounts.reduce((s, a) => s + a.credit, 0),
+            totalCashEquivalent,
+          ],
+        },
+      ],
+    });
+
+    // NOTE 4: PIUTANG USAHA & CKP
+    const arGross = balances['1-1003'] ? balances['1-1003'].balance : 0;
+    const arCkpBal = balances['1-1008'] ? balances['1-1008'].balance : 0;
+    // 1-1008 has normal: 'DEBIT', so credit entries yield negative balance (or positive if normal was flipped)
+    const arAllowanceAbs = balances['1-1008']
+      ? balances['1-1008'].normal === 'DEBIT'
+        ? Math.max(0, -arCkpBal)
+        : Math.max(0, arCkpBal)
+      : 0;
+    const arNet = arGross - arAllowanceAbs;
+    const openReceivables = receivables.filter((r) => r.status === 'OPEN' || r.status === 'PARTIAL');
+    const paidReceivables = receivables.filter((r) => r.status === 'PAID' || r.status === 'RECOVERED');
+    const writtenOffReceivables = receivables.filter((r) => r.status === 'WRITTEN_OFF');
+    rawNotes.push({
+      noteNumber: 4,
+      key: 'NOTE_4',
+      title: isId
+        ? 'Piutang Usaha & Penyisihan Kerugian Piutang'
+        : 'Accounts Receivable & Allowance for Doubtful Accounts',
+      category: 'ASSET',
+      defaultNarrative: isId
+        ? `Piutang usaha bruto tercatat sebesar ${fmtRp(arGross)} dengan Cadangan Kerugian Piutang (CKP) sebesar ${fmtRp(arAllowanceAbs)}, sehingga nilai piutang bersih adalah ${fmtRp(arNet)}. Terdapat ${openReceivables.length} faktur piutang aktif/sebagian, ${paidReceivables.length} faktur lunas/pulih, dan ${writtenOffReceivables.length} faktur dihapus buku.`
+        : `Gross trade receivables stand at ${fmtRp(arGross)} with an Allowance for Doubtful Accounts of ${fmtRp(arAllowanceAbs)}, yielding net receivables of ${fmtRp(arNet)} across ${openReceivables.length} open invoices.`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Rekonsiliasi Piutang Usaha Bersih' : 'Net Receivables Reconciliation',
+          headers: isId ? ['Kode Akun', 'Komponen Piutang', 'Nilai (Rp)'] : ['Account Code', 'Component', 'Amount (IDR)'],
+          rows: [
+            ['1-1003', isId ? 'Piutang Usaha Bruto' : 'Gross Accounts Receivable', arGross],
+            ['1-1008', isId ? '(-) Cadangan Kerugian Piutang (CKP)' : '(-) Allowance for Doubtful Accounts', -arAllowanceAbs],
+          ],
+          numericColIndices: [2],
+          totalRow: ['', isId ? 'Piutang Usaha Bersih' : 'Net Accounts Receivable', arNet],
+        },
+      ],
+    });
+
+    // NOTE 5: PERSEDIAAN BARANG DAGANG (PERPETUAL FIFO)
+    const invGlBalance = balances['1-1004'] ? balances['1-1004'].balance : 0;
+    const stockSummaryRows: (string | number)[][] = [];
+    let totalStockUnits = 0;
+    let totalStockVal = 0;
+    for (const p of products) {
+      const pBatches = batches.filter((b) => b.productId === p.id && b.qtyRemaining > 0);
+      const qty = pBatches.reduce((s, b) => s + b.qtyRemaining, 0);
+      const val = pBatches.reduce((s, b) => s + b.qtyRemaining * b.unitCost, 0);
+      if (qty > 0 || val > 0) {
+        totalStockUnits += qty;
+        totalStockVal += val;
+        stockSummaryRows.push([
+          p.sku,
+          p.name,
+          pBatches.length,
+          qty,
+          val,
+        ]);
+      }
+    }
+    rawNotes.push({
+      noteNumber: 5,
+      key: 'NOTE_5',
+      title: isId
+        ? 'Persediaan Barang Dagang (Perpetual FIFO)'
+        : 'Merchandise Inventory (Perpetual FIFO)',
+      category: 'ASSET',
+      defaultNarrative: isId
+        ? `Saldo persediaan barang dagang pada akun 1-1004 tercatat sebesar ${fmtRp(invGlBalance)} yang terdiri atas ${stockSummaryRows.length} jenis produk aktif dengan total ${totalStockUnits.toLocaleString('id-ID')} unit fisik (nilai lapisan FIFO sebesar ${fmtRp(totalStockVal)}). Penilaian menggunakan metode Perpetual FIFO.`
+        : `Merchandise inventory (account 1-1004) totals ${fmtRp(invGlBalance)}, covering ${stockSummaryRows.length} active SKUs and ${totalStockUnits} physical units valued on a Perpetual FIFO basis.`,
+      isCustom: false,
+      tables:
+        stockSummaryRows.length > 0
+          ? [
+              {
+                title: isId ? 'Rincian Persediaan Akhir per Produk' : 'Ending Inventory by Product',
+                headers: isId
+                  ? ['SKU', 'Nama Produk', 'Batch Aktif', 'Unit Tersisa', 'Nilai Persediaan FIFO (Rp)']
+                  : ['SKU', 'Product Name', 'Active Batches', 'Remaining Units', 'FIFO Value (IDR)'],
+                rows: stockSummaryRows,
+                integerColIndices: [2, 3],
+                numericColIndices: [4],
+                totalRow: [
+                  '',
+                  isId ? 'Total Persediaan Barang Dagang' : 'Total Inventory',
+                  stockSummaryRows.reduce((s, r) => s + Number(r[2] || 0), 0),
+                  totalStockUnits,
+                  totalStockVal,
+                ],
+              },
+            ]
+          : [],
+    });
+
+    // NOTE 6: BIAYA DIBAYAR DI MUKA
+    const prepaidAccounts = statements.balanceSheet.assetAccounts.filter(
+      (a) =>
+        a.code.startsWith('1-1') &&
+        (a.code === '1-1005' || a.name.toLowerCase().includes('dibayar di muka')) &&
+        hasAct(a)
+    );
+    const totalPrepaid = prepaidAccounts.reduce((s, a) => s + a.balance, 0);
+    rawNotes.push({
+      noteNumber: 6,
+      key: 'NOTE_6',
+      title: isId ? 'Biaya Dibayar Di Muka' : 'Prepaid Expenses',
+      category: 'ASSET',
+      defaultNarrative:
+        prepaidPolicies.length > 0 || totalPrepaid !== 0
+          ? isId
+            ? `Biaya dibayar di muka sebesar ${fmtRp(totalPrepaid)} mencakup polis asuransi aset/toko serta pembayaran di muka yang diamortisasi secara proporsional setiap bulan sesuai masa manfaatnya (${prepaidPolicies.length} polis tercatat).`
+            : `Prepaid expenses of ${fmtRp(totalPrepaid)} represent advance insurance and operating prepayments amortized monthly (${prepaidPolicies.length} recorded policies).`
+          : isId
+          ? 'Pada akhir periode pelaporan tidak terdapat saldo biaya dibayar di muka yang belum diamortisasi.'
+          : 'There are no unamortized prepaid expense balances at period-end.',
+      isCustom: false,
+      tables:
+        prepaidPolicies.length > 0
+          ? [
+              {
+                title: isId ? 'Daftar Polis Asuransi & Biaya Dibayar Di Muka' : 'Prepaid Insurance Policies',
+                headers: isId
+                  ? ['No. Ref', 'Nama Polis', 'Status', 'Premi Awal (Rp)', 'Sisa Belum Diamortisasi (Rp)']
+                  : ['Ref No.', 'Policy Name', 'Status', 'Total Premium', 'Remaining Balance'],
+                rows: prepaidPolicies.map((pol) => [
+                  pol.refNo,
+                  pol.policyName,
+                  pol.status,
+                  pol.totalPremium,
+                  pol.remainingAmount,
+                ]),
+                numericColIndices: [3, 4],
+                totalRow: [
+                  '',
+                  isId ? 'Total Polis Dibayar Di Muka' : 'Total Prepaid Policies',
+                  '',
+                  prepaidPolicies.reduce((s, p) => s + p.totalPremium, 0),
+                  prepaidPolicies.reduce((s, p) => s + p.remainingAmount, 0),
+                ],
+              },
+            ]
+          : [],
+    });
+
+    // NOTE 7: ASET TETAP, SDA, TAK BERWUJUD & AKUMULASI PENYUSUTAN
+    const nonCurrentAccounts = statements.balanceSheet.assetAccounts.filter(
+      (a) => a.code.startsWith('1-2') && hasAct(a)
+    );
+    const netNonCurrentBookValue = nonCurrentAccounts.reduce((s, a) => s + a.balance, 0);
+    const activeFixedAssets = fixedAssets.filter((fa) => fa.status === 'ACTIVE');
+    rawNotes.push({
+      noteNumber: 7,
+      key: 'NOTE_7',
+      title: isId
+        ? 'Aset Tetap, Sumber Daya Alam, Aset Tak Berwujud & Penyusutan'
+        : 'Fixed Assets, Natural Resources, Intangibles & Depreciation',
+      category: 'ASSET',
+      defaultNarrative: isId
+        ? `Nilai buku bersih aset tidak lancar entitas pada akhir periode tercatat sebesar ${fmtRp(netNonCurrentBookValue)} pada Buku Besar, meliputi ${activeFixedAssets.length} unit aset tetap/tak berwujud aktif. Penyusutan, deplesi, dan amortisasi dihitung sesuai metode masing-masing aset dan diakui sebagai beban periodik.`
+        : `Net carrying amount of non-current assets is ${fmtRp(netNonCurrentBookValue)} across ${activeFixedAssets.length} active assets, depreciated/amortized systematically.`,
+      isCustom: false,
+      tables:
+        fixedAssets.length > 0
+          ? [
+              {
+                title: isId ? 'Daftar Rincian Aset Tidak Lancar' : 'Non-Current Asset Schedule',
+                headers: isId
+                  ? ['Kode', 'Nama Aset', 'Metode', 'Harga Perolehan (Rp)', 'Akum. Penyusutan (Rp)', 'Nilai Buku (Rp)']
+                  : ['Code', 'Asset Name', 'Method', 'Acquisition Cost', 'Accum. Depr.', 'Book Value'],
+                rows: fixedAssets.map((fa) => [
+                  fa.assetCode,
+                  fa.status === 'DISPOSED' ? `${fa.name} (${isId ? 'Dilepas' : 'Disposed'})` : fa.name,
+                  fa.depreciationMethod,
+                  fa.status === 'DISPOSED' ? 0 : fa.totalAcquisitionCost,
+                  fa.status === 'DISPOSED' ? 0 : fa.accumulatedDepreciation,
+                  fa.status === 'DISPOSED'
+                    ? 0
+                    : Math.max(0, fa.totalAcquisitionCost - fa.accumulatedDepreciation),
+                ]),
+                numericColIndices: [3, 4, 5],
+                totalRow: [
+                  '',
+                  isId ? 'Total Nilai Buku Aset Aktif' : 'Total Active Asset Book Value',
+                  '',
+                  activeFixedAssets.reduce((s, fa) => s + fa.totalAcquisitionCost, 0),
+                  activeFixedAssets.reduce((s, fa) => s + fa.accumulatedDepreciation, 0),
+                  activeFixedAssets.reduce(
+                    (s, fa) => s + Math.max(0, fa.totalAcquisitionCost - fa.accumulatedDepreciation),
+                    0
+                  ),
+                ],
+              },
+            ]
+          : [],
+    });
+
+    // NOTE 8: LIABILITAS
+    const liabilityAccounts = statements.balanceSheet.liabilityAccounts.filter(hasAct);
+    const openPayables = payables.filter((p) => p.status === 'OPEN' || p.status === 'PARTIAL');
+    rawNotes.push({
+      noteNumber: 8,
+      key: 'NOTE_8',
+      title: isId
+        ? 'Liabilitas (Utang Usaha, Utang Beban & Kewajiban Jangka Panjang)'
+        : 'Liabilities (Payables, Accruals & Long-Term Debt)',
+      category: 'LIABILITY_EQUITY',
+      defaultNarrative: isId
+        ? `Total liabilitas entitas pada akhir periode sebesar ${fmtRp(statements.balanceSheet.totalLiabilities)}, terdiri atas utang dagang kepada pemasok (${openPayables.length} faktur terbuka dengan termin kredit 2/10 atau 2/15, n/30), beban yang masih harus dibayar, serta kewajiban pembiayaan apabila ada.`
+        : `Total liabilities at period-end are ${fmtRp(statements.balanceSheet.totalLiabilities)}, including ${openPayables.length} open vendor bills and accrued obligations.`,
+      isCustom: false,
+      tables:
+        liabilityAccounts.length > 0
+          ? [
+              {
+                title: isId ? 'Rincian Saldo Akun Liabilitas' : 'Liability Accounts Breakdown',
+                headers: isId
+                  ? ['Kode Akun', 'Nama Akun Liabilitas', 'Mutasi Debet (Rp)', 'Mutasi Kredit (Rp)', 'Saldo Akhir (Rp)']
+                  : ['Account Code', 'Liability Account', 'Debit', 'Credit', 'Ending Balance'],
+                rows: liabilityAccounts.map((a) => [a.code, a.name, a.debit, a.credit, a.balance]),
+                numericColIndices: [2, 3, 4],
+                totalRow: [
+                  '',
+                  isId ? 'Total Liabilitas' : 'Total Liabilities',
+                  liabilityAccounts.reduce((s, a) => s + a.debit, 0),
+                  liabilityAccounts.reduce((s, a) => s + a.credit, 0),
+                  statements.balanceSheet.totalLiabilities,
+                ],
+              },
+            ]
+          : [],
+    });
+
+    // NOTE 9: EKUITAS PEMILIK
+    const eq = statements.equityStatement;
+    rawNotes.push({
+      noteNumber: 9,
+      key: 'NOTE_9',
+      title: isId
+        ? 'Ekuitas (Modal Disetor, Saldo Laba & Prive)'
+        : 'Equity (Paid-in Capital, Retained Earnings & Drawings)',
+      category: 'LIABILITY_EQUITY',
+      defaultNarrative: isId
+        ? `Total ekuitas akhir entitas berjumlah ${fmtRp(eq.totalEquity)}, berasal dari modal disetor awal sebesar ${fmtRp(eq.initialCapital)}${
+            eq.additionalCapital && eq.additionalCapital > 0
+              ? `, tambahan setoran modal sebesar ${fmtRp(eq.additionalCapital)}`
+              : ''
+          }, saldo laba awal ${fmtRp(eq.initialRetained)}, ditambah laba bersih periode berjalan ${fmtRp(eq.netIncome)}, dan dikurangi penarikan pemilik (prive) sebesar ${fmtRp(eq.prive)}.`
+        : `Ending equity totals ${fmtRp(eq.totalEquity)}, comprising initial capital of ${fmtRp(eq.initialCapital)}, net income of ${fmtRp(eq.netIncome)}, less owner drawings of ${fmtRp(eq.prive)}.`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Komponen Pembentuk Ekuitas Akhir' : 'Ending Equity Components',
+          headers: isId ? ['Komponen Ekuitas', 'Nominal (Rp)'] : ['Equity Component', 'Amount (IDR)'],
+          rows: [
+            [isId ? 'Modal Disetor Awal Usaha' : 'Initial Paid-in Capital', eq.initialCapital],
+            [isId ? '(+) Penambahan Modal Disetor' : '(+) Additional Paid-in Capital', eq.additionalCapital || 0],
+            [isId ? 'Saldo Laba Ditahan Awal' : 'Beginning Retained Earnings', eq.initialRetained],
+            [isId ? '(+) Laba Bersih Periode Berjalan' : '(+) Net Income for Period', eq.netIncome],
+            [isId ? '(-) Prive / Penarikan Pemilik' : '(-) Owner Drawings', -eq.prive],
+          ],
+          numericColIndices: [1],
+          totalRow: [isId ? 'Total Ekuitas Akhir' : 'Total Ending Equity', eq.totalEquity],
+        },
+      ],
+    });
+
+    // NOTE 10: PENDAPATAN USAHA & DISKON PENJUALAN
+    const revAccounts = statements.incomeStatement.revenueAccounts.filter(hasAct);
+    rawNotes.push({
+      noteNumber: 10,
+      key: 'NOTE_10',
+      title: isId
+        ? 'Pendapatan Usaha & Diskon Penjualan'
+        : 'Operating Revenue & Sales Discounts',
+      category: 'PROFIT_LOSS',
+      defaultNarrative: isId
+        ? `Entitas membukukan pendapatan bersih sebesar ${fmtRp(statements.incomeStatement.totalRevenue)} dari penjualan barang dagang dan jasa perawatan sepatu, setelah dikurangi potongan harga dan diskon termin penjualan pada akun kontra 4-1003 sebesar ${fmtRp(discountReport.glSalesDiscountBalance)}.`
+        : `Net revenue totaled ${fmtRp(statements.incomeStatement.totalRevenue)} across merchandise sales and shoe care services, net of ${fmtRp(discountReport.glSalesDiscountBalance)} in sales discounts (4-1003).`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Rincian Akun Pendapatan' : 'Revenue Accounts Breakdown',
+          headers: isId ? ['Kode Akun', 'Nama Akun Pendapatan', 'Nilai (Rp)'] : ['Account Code', 'Revenue Account', 'Amount (IDR)'],
+          rows: revAccounts.map((a) => [a.code, a.name, a.balance]),
+          numericColIndices: [2],
+          totalRow: ['', isId ? 'Jumlah Pendapatan Bersih' : 'Total Net Revenue', statements.incomeStatement.totalRevenue],
+        },
+      ],
+    });
+
+    // NOTE 11: BEBAN POKOK PENJUALAN & BEBAN OPERASIONAL
+    const cogsAccounts = statements.incomeStatement.cogsAccounts.filter(hasAct);
+    const expenseAccounts = statements.incomeStatement.expenseAccounts.filter(hasAct);
+    rawNotes.push({
+      noteNumber: 11,
+      key: 'NOTE_11',
+      title: isId
+        ? 'Beban Pokok Penjualan (HPP) & Beban Operasional'
+        : 'Cost of Goods Sold & Operating Expenses',
+      category: 'PROFIT_LOSS',
+      defaultNarrative: isId
+        ? `Beban pokok penjualan bersih sebesar ${fmtRp(statements.incomeStatement.totalCOGS)} dihitung berdasarkan alokasi FIFO atas barang terjual dikurangi diskon pembelian (5-1002) sebesar ${fmtRp(discountReport.glPurchaseDiscountBalance)}. Beban usaha operasional selama periode berjalan berjumlah ${fmtRp(statements.incomeStatement.totalExpenses)}, menghasilkan laba bersih sebesar ${fmtRp(statements.incomeStatement.netIncome)}.`
+        : `Net COGS of ${fmtRp(statements.incomeStatement.totalCOGS)} reflects FIFO allocations less purchase discounts (5-1002) of ${fmtRp(discountReport.glPurchaseDiscountBalance)}, while operating expenses totaled ${fmtRp(statements.incomeStatement.totalExpenses)}.`,
+      isCustom: false,
+      tables: [
+        {
+          title: isId ? 'Rincian Beban Pokok Penjualan (HPP)' : 'Cost of Goods Sold Breakdown',
+          headers: isId ? ['Kode Akun', 'Nama Akun HPP', 'Nilai (Rp)'] : ['Code', 'COGS Account', 'Amount (IDR)'],
+          rows: cogsAccounts.map((a) => [
+            a.code,
+            a.name,
+            a.normal === 'CREDIT' ? -a.balance : a.balance,
+          ]),
+          numericColIndices: [2],
+          totalRow: ['', isId ? 'Jumlah Beban Pokok Bersih' : 'Total Net COGS', statements.incomeStatement.totalCOGS],
+        },
+        {
+          title: isId ? 'Rincian Beban Operasional & Lainnya' : 'Operating & Other Expenses Breakdown',
+          headers: isId ? ['Kode Akun', 'Nama Akun Beban', 'Nilai (Rp)'] : ['Code', 'Expense Account', 'Amount (IDR)'],
+          rows: expenseAccounts.map((a) => [a.code, a.name, a.balance]),
+          numericColIndices: [2],
+          totalRow: ['', isId ? 'Jumlah Beban Usaha' : 'Total Operating Expenses', statements.incomeStatement.totalExpenses],
+        },
+      ],
+    });
+
+    // NOTE 12: KOMITMEN, PERISTIWA PENTING & CATATAN MANAJEMEN
+    const pendingFunding = (this.data.pettyCashFundingRequests || []).filter(
+      (r) => r.status === 'PENDING_APPROVAL'
+    ).length;
+    rawNotes.push({
+      noteNumber: 12,
+      key: 'NOTE_12',
+      title: isId
+        ? 'Komitmen, Keseimbangan Neraca & Catatan Manajemen'
+        : 'Commitments, Balance Verification & Management Notes',
+      category: 'GENERAL',
+      defaultNarrative: isId
+        ? `Pada tanggal pelaporan, posisi Neraca entitas berstatus ${
+            statements.balanceSheet.isBalanced
+              ? 'SEIMBANG (Total Aset = Total Liabilitas + Ekuitas = ' + fmtRp(statements.balanceSheet.totalAssets) + ')'
+              : 'SELISIH ' + fmtRp(statements.balanceSheet.balanceDifference)
+          }. Entitas memiliki ${openPayables.length} komitmen utang faktur pemasok yang masih berjalan dan ${pendingFunding} pengajuan pengisian kas kecil menunggu persetujuan. Tidak terdapat kejadian luar biasa setelah periode pelaporan yang berdampak material terhadap kelangsungan usaha.`
+        : `At the reporting date, the Balance Sheet is ${
+            statements.balanceSheet.isBalanced ? 'BALANCED' : 'OUT OF BALANCE'
+          } (${fmtRp(statements.balanceSheet.totalAssets)}). Open vendor payable commitments stand at ${openPayables.length} bills, with ${pendingFunding} pending petty cash funding requests.`,
+      isCustom: false,
+      tables: [],
+    });
+
+    const notes: CalkNoteSection[] = rawNotes.map((n) => {
+      const override = overrides[n.key];
+      const hasOverride = typeof override === 'string' && override.trim().length > 0;
+      return {
+        ...n,
+        customNarrative: hasOverride ? override : undefined,
+        effectiveNarrative: hasOverride ? override! : n.defaultNarrative,
+        isEdited: hasOverride,
+      };
+    });
+
+    customNotes.forEach((cn, idx) => {
+      notes.push({
+        noteNumber: rawNotes.length + idx + 1,
+        key: `CUSTOM_${cn.id}`,
+        title: cn.title,
+        category: 'CUSTOM',
+        defaultNarrative: cn.content,
+        customNarrative: cn.content,
+        effectiveNarrative: cn.content,
+        isEdited: true,
+        isCustom: true,
+        customNoteId: cn.id,
+        tables: [],
+      });
+    });
+
+    return {
+      entityName: 'STEPLAB — Toko Sepatu & Perawatan Alas Kaki',
+      reportTitle: isId
+        ? 'LAPORAN KEUANGAN ENTITAS MIKRO, KECIL, DAN MENENGAH (SAK EMKM)'
+        : 'FINANCIAL STATEMENTS FOR MICRO, SMALL AND MEDIUM ENTITIES (SAK EMKM)',
+      periodLabel,
+      currencyLabel: 'Rupiah (IDR)',
+      preparedBy: user?.name || (isId ? 'Pemilik Usaha' : 'Store Owner'),
+      roleLabel: formatUserRoleLabel(user?.role, language),
+      extractedAt,
+      statements,
+      notes,
     };
   }
 }

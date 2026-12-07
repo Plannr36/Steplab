@@ -346,6 +346,7 @@ function AppContent() {
               data={data}
               finStatements={finStatements}
               onOpenCapital={handleOpenCapital}
+              onRefreshData={refreshData}
             />
           ) : (
             <AccessRestrictedView

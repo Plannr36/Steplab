@@ -821,6 +821,8 @@ export interface ERPData {
   users?: UserAccount[];
   staffPermissions?: StaffPermissionPolicy;
   singleEntryTransactions?: SingleEntryTransaction[];
+  calkSectionOverrides?: Record<string, string>;
+  calkCustomNotes?: CalkCustomNote[];
   initialCapital: number;
   initialRetainedEarnings: number;
   prive: number;
@@ -993,6 +995,49 @@ export interface ChartOfAccountsExportDataset {
   totalTxCount: number;
   grandTotalDebitMutation: number;
   grandTotalCreditMutation: number;
+}
+
+export interface CalkCustomNote {
+  id: string;
+  title: string;
+  content: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
+export interface CalkSubTable {
+  title: string;
+  headers: string[];
+  rows: (string | number)[][];
+  numericColIndices?: number[];
+  integerColIndices?: number[];
+  totalRow?: (string | number)[];
+}
+
+export interface CalkNoteSection {
+  noteNumber: number;
+  key: string;
+  title: string;
+  category: 'GENERAL' | 'POLICY' | 'ASSET' | 'LIABILITY_EQUITY' | 'PROFIT_LOSS' | 'CUSTOM';
+  defaultNarrative: string;
+  customNarrative?: string;
+  effectiveNarrative: string;
+  isEdited: boolean;
+  isCustom: boolean;
+  customNoteId?: string;
+  tables: CalkSubTable[];
+}
+
+export interface FinancialStatementsCalkDataset {
+  entityName: string;
+  reportTitle: string;
+  periodLabel: string;
+  currencyLabel: string;
+  preparedBy: string;
+  roleLabel: string;
+  extractedAt: string;
+  statements: FinancialStatements;
+  notes: CalkNoteSection[];
 }
 
 export interface FIFOCardEvent {
