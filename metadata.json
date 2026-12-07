@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Mini ERP UMKM - SAK EMKM \u0026 Perpetual FIFO",
+  "description": "Sistem ERP Akuntansi SAK EMKM dan Persediaan Perpetual FIFO untuk UMKM: POS Kasir Realtime, Otomasi Jurnal Double-Entry, Buku Besar, dan 3 Laporan Keuangan Pokok.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
