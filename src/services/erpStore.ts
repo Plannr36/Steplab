@@ -76,6 +76,13 @@ import {
   CalkNoteSection,
   CalkSubTable,
   FinancialStatementsCalkDataset,
+  EmkmBusinessProcessReportDataset,
+  EmkmCoaRow,
+  EmkmEventLedgerAccountBlock,
+  EmkmEventRow,
+  EmkmProcessedEvent,
+  EmkmStatementNoteLine,
+  EmkmBackCoverAuthor,
 } from '../types/erp';
 import { STEPLAB_SEED_VERSION, buildChronologicalSeedState } from './masterSeedEngine';
 
@@ -88,6 +95,7 @@ export function formatUserRoleLabel(
 ): string {
   if (role === 'OWNER') return language === 'id' ? 'Pemilik' : 'Owner';
   if (role === 'TREASURER') return language === 'id' ? 'Bendahara' : 'Treasurer';
+  if (role === 'BUYER') return language === 'id' ? 'Pembeli' : 'Buyer';
   return language === 'id' ? 'Karyawan' : 'Staff';
 }
 
@@ -135,6 +143,20 @@ export function getDefaultUsers(): UserAccount[] {
       jobTitle: 'Staf Gudang & Stok FIFO',
       isActive: true,
       isSystemDefault: false,
+      createdAt: '2026-10-05',
+    },
+    {
+      id: 'USR-BUYER-01',
+      name: 'Bagas Ramadhan',
+      username: 'pembeli@steplab.id',
+      password: 'buyer123',
+      role: 'BUYER',
+      jobTitle: 'Pelanggan Terdaftar STEPLAB',
+      linkedCustomerId: 'C15',
+      phone: '0821-4455-8800',
+      address: 'Jl. Rawamangun Muka No. 14, Jakarta Timur',
+      isActive: true,
+      isSystemDefault: true,
       createdAt: '2026-10-05',
     },
   ];
@@ -1748,6 +1770,7 @@ export class ERPManager {
   public hasPermission(key: PermissionKey, user?: UserAccount | null): boolean {
     const target = user !== undefined ? user : this.getCurrentUser();
     if (!target || !target.isActive) return false;
+    if (target.role === 'BUYER') return false;
     if (target.role === 'OWNER') return true;
     if (target.role === 'TREASURER') {
       switch (key) {
@@ -1827,12 +1850,101 @@ export class ERPManager {
     return { ...updated };
   }
 
+  public registerBuyer(params: {
+    name: string;
+    username: string;
+    password: string;
+    confirmPassword: string;
+    phone?: string;
+    address?: string;
+  }): { success: boolean; user?: UserAccount; message?: string } {
+    const cleanName = params.name.trim();
+    const cleanUsername = params.username.trim().toLowerCase();
+    const cleanPw = params.password.trim();
+    const cleanConfirm = params.confirmPassword.trim();
+    const cleanPhone = params.phone?.trim() || '-';
+    const cleanAddress = params.address?.trim() || 'Alamat belum diisi';
+
+    if (cleanName.length < 2) {
+      return { success: false, message: 'Nama lengkap minimal 2 karakter.' };
+    }
+    if (cleanUsername.length < 4 || /\s/.test(cleanUsername)) {
+      return {
+        success: false,
+        message: 'Email atau username minimal 4 karakter dan tanpa spasi.',
+      };
+    }
+    if (cleanPw.length < 6) {
+      return {
+        success: false,
+        message: 'Password minimal 6 karakter demi keamanan akun Anda.',
+      };
+    }
+    if (cleanPw !== cleanConfirm) {
+      return {
+        success: false,
+        message: 'Konfirmasi password tidak cocok dengan password.',
+      };
+    }
+
+    const users = this.getUsers();
+    const shortInput = cleanUsername.split('@')[0];
+    const duplicate = users.some((u) => {
+      const existing = u.username.toLowerCase();
+      return existing === cleanUsername || (cleanUsername.includes('@') === false && existing.split('@')[0] === shortInput);
+    });
+    if (duplicate) {
+      return {
+        success: false,
+        message: `Email/username "${cleanUsername}" sudah terdaftar. Silakan masuk melalui tab Login.`,
+      };
+    }
+
+    // Buat entri pelanggan Retail tertaut otomatis ke akun pembeli
+    if (!this.data.customers) this.data.customers = [];
+    const nextCustNo = this.data.customers.length + 1;
+    const customerCode = `CUS-${String(nextCustNo).padStart(3, '0')}`;
+    const linkedCustomer: Customer = {
+      id: this.nextUid('C-BUY'),
+      code: customerCode,
+      name: cleanName,
+      phone: cleanPhone,
+      type: 'RETAIL',
+      customerTier: 'RETAIL',
+      address: cleanAddress,
+      creditLimit: 0,
+    };
+    this.data.customers.push(linkedCustomer);
+
+    const newBuyer: UserAccount = {
+      id: this.nextUid('USR-BUYER'),
+      name: cleanName,
+      username: cleanUsername,
+      password: cleanPw,
+      role: 'BUYER',
+      jobTitle: 'Pembeli Eksternal',
+      linkedCustomerId: linkedCustomer.id,
+      phone: cleanPhone,
+      address: cleanAddress,
+      isActive: true,
+      isSystemDefault: false,
+      createdAt: new Date().toISOString().split('T')[0],
+    };
+
+    this.data.users = [...users, newBuyer];
+    this.save();
+    this.writeSessionUserId(newBuyer.id);
+    return { success: true, user: { ...newBuyer } };
+  }
+
   public createUser(params: {
     name: string;
     username: string;
     password: string;
     role: UserRole;
     jobTitle?: string;
+    phone?: string;
+    address?: string;
   }): UserAccount {
     this.assertPermission('MANAGE_USERS', 'Tambah Akun Pengguna');
     const cleanName = params.name.trim();
@@ -1850,13 +1962,35 @@ export class ERPManager {
         ? 'USR-OWNER'
         : params.role === 'TREASURER'
         ? 'USR-TREASURER'
+        : params.role === 'BUYER'
+        ? 'USR-BUYER'
         : 'USR-STAFF';
     const defaultTitle =
       params.role === 'OWNER'
         ? 'Pemilik / Pengelola'
         : params.role === 'TREASURER'
         ? 'Bendahara Keuangan'
+        : params.role === 'BUYER'
+        ? 'Pembeli Eksternal'
         : 'Karyawan Operasional';
+
+    let linkedCustomerId: string | undefined;
+    if (params.role === 'BUYER') {
+      if (!this.data.customers) this.data.customers = [];
+      const cust: Customer = {
+        id: this.nextUid('C-BUY'),
+        code: `CUS-${String(this.data.customers.length + 1).padStart(3, '0')}`,
+        name: cleanName,
+        phone: params.phone?.trim() || '-',
+        type: 'RETAIL',
+        customerTier: 'RETAIL',
+        address: params.address?.trim() || 'Pelanggan Online STEPLAB',
+        creditLimit: 0,
+      };
+      this.data.customers.push(cust);
+      linkedCustomerId = cust.id;
+    }
+
     const newUser: UserAccount = {
       id: this.nextUid(idPrefix),
       name: cleanName,
@@ -1864,6 +1998,9 @@ export class ERPManager {
       password: cleanPw,
       role: params.role,
       jobTitle: params.jobTitle?.trim() || defaultTitle,
+      linkedCustomerId,
+      phone: params.phone?.trim(),
+      address: params.address?.trim(),
       isActive: true,
       isSystemDefault: false,
       createdAt: new Date().toISOString().split('T')[0],
@@ -1901,6 +2038,24 @@ export class ERPManager {
     if (activeOwnersAfter.length === 0) {
       throw new Error('Sistem harus memiliki minimal 1 akun Pemilik yang aktif.');
     }
+    let linkedCustomerId = cur.linkedCustomerId;
+    if (params.role === 'BUYER' && !linkedCustomerId) {
+      linkedCustomerId = this.nextUid('C-BUY');
+      const nextList = this.data.customers || [];
+      this.data.customers = [
+        ...nextList,
+        {
+          id: linkedCustomerId,
+          code: `CUS-${String(nextList.length + 1).padStart(3, '0')}`,
+          name: cleanName,
+          type: 'RETAIL',
+          customerTier: 'RETAIL',
+          creditLimit: 0,
+          phone: cur.phone || '-',
+          address: cur.address || 'Pelanggan Online STEPLAB',
+        },
+      ];
+    }
     const updated: UserAccount = {
       ...cur,
       name: cleanName,
@@ -1908,6 +2063,7 @@ export class ERPManager {
       password: params.password && params.password.trim().length >= 4 ? params.password.trim() : cur.password,
       role: params.role,
       jobTitle: params.jobTitle?.trim() || cur.jobTitle,
+      linkedCustomerId,
       isActive: params.isActive,
     };
     users[idx] = updated;
@@ -2051,6 +2207,7 @@ export class ERPManager {
     try {
       const parsed = JSON.parse(raw) as ERPData;
       const defaultTreasurer = getDefaultUsers().find((u) => u.role === 'TREASURER');
+      const defaultBuyer = getDefaultUsers().find((u) => u.role === 'BUYER');
       if (parsed.seedVersion !== STEPLAB_SEED_VERSION) {
         const fresh = getDefaultERPData();
         if (parsed.users && parsed.users.length > 0) {
@@ -2061,6 +2218,9 @@ export class ERPManager {
           );
           if (defaultTreasurer && !fresh.users.some((u) => u.role === 'TREASURER' || u.id === defaultTreasurer.id)) {
             fresh.users.splice(1, 0, defaultTreasurer);
+          }
+          if (defaultBuyer && !fresh.users.some((u) => u.role === 'BUYER' || u.id === defaultBuyer.id)) {
+            fresh.users.push(defaultBuyer);
           }
         }
         if (parsed.staffPermissions) {
@@ -2077,9 +2237,15 @@ export class ERPManager {
       if (!parsed.users || parsed.users.length === 0) {
         parsed.users = getDefaultUsers();
         needsSave = true;
-      } else if (defaultTreasurer && !parsed.users.some((u) => u.role === 'TREASURER' || u.id === defaultTreasurer.id)) {
-        parsed.users.splice(1, 0, defaultTreasurer);
-        needsSave = true;
+      } else {
+        if (defaultTreasurer && !parsed.users.some((u) => u.role === 'TREASURER' || u.id === defaultTreasurer.id)) {
+          parsed.users.splice(1, 0, defaultTreasurer);
+          needsSave = true;
+        }
+        if (defaultBuyer && !parsed.users.some((u) => u.role === 'BUYER' || u.id === defaultBuyer.id)) {
+          parsed.users.push(defaultBuyer);
+          needsSave = true;
+        }
       }
 
       if (!parsed.pettyCashFundingRequests) {
@@ -4038,6 +4204,103 @@ export class ERPManager {
     this.save();
 
     return { order, journalEntry };
+  }
+
+  public executeBuyerCheckout(params: {
+    items: { productId: string; qty: number; itemKind?: 'PRODUCT' | 'SERVICE' }[];
+    paymentMethod: 'CASH' | 'BANK';
+  }): { order: SalesOrder; journalEntry: JournalEntry } {
+    const active = this.getCurrentUser();
+    if (!active || !active.isActive) {
+      throw new Error('Silakan masuk sebagai Pembeli terlebih dahulu sebelum checkout.');
+    }
+    if (!params.items || params.items.length === 0) {
+      throw new Error('Keranjang belanja masih kosong.');
+    }
+    if (params.paymentMethod !== 'CASH' && params.paymentMethod !== 'BANK') {
+      throw new Error('Metode pembayaran pembeli hanya mendukung Transfer Bank/QRIS atau Tunai/COD.');
+    }
+
+    const servicesList = this.data.services || getDefaultServices();
+    const resolvedItems = params.items.map((item) => {
+      const qty = Math.floor(Number(item.qty) || 0);
+      if (qty <= 0) {
+        throw new Error('Jumlah pembelian setiap item minimal 1.');
+      }
+      if (item.itemKind === 'SERVICE') {
+        const srv = servicesList.find((s) => s.id === item.productId);
+        if (!srv) throw new Error('Layanan jasa tidak ditemukan di katalog.');
+        return {
+          productId: srv.id,
+          qty,
+          unitPrice: srv.price,
+          itemKind: 'SERVICE' as const,
+        };
+      }
+      const prod = this.data.products.find((p) => p.id === item.productId);
+      if (!prod) throw new Error('Produk tidak ditemukan di katalog.');
+      return {
+        productId: prod.id,
+        qty,
+        unitPrice: prod.defaultPrice,
+        itemKind: 'PRODUCT' as const,
+      };
+    });
+
+    // Pastikan akun pembeli selalu terhubung ke satu data Customer yang valid
+    let customerId = active.linkedCustomerId;
+    if (!customerId || !this.data.customers.some((c) => c.id === customerId)) {
+      if (!this.data.customers) this.data.customers = [];
+      const existingByName = this.data.customers.find(
+        (c) => c.name.toLowerCase() === active.name.toLowerCase()
+      );
+      if (existingByName) {
+        customerId = existingByName.id;
+      } else {
+        const newCust: Customer = {
+          id: this.nextUid('C-BUY'),
+          code: `CUS-${String(this.data.customers.length + 1).padStart(3, '0')}`,
+          name: active.name,
+          phone: active.phone || '-',
+          type: 'RETAIL',
+          customerTier: 'RETAIL',
+          address: active.address || 'Pelanggan Online STEPLAB',
+          creditLimit: 0,
+        };
+        this.data.customers.push(newCust);
+        customerId = newCust.id;
+      }
+      const users = this.getUsers();
+      const idx = users.findIndex((u) => u.id === active.id);
+      if (idx >= 0) {
+        users[idx] = { ...users[idx], linkedCustomerId: customerId };
+        this.data.users = users;
+      }
+    }
+
+    const todayIso = new Date().toISOString().split('T')[0];
+    return this.executeCheckout({
+      customerId,
+      paymentMethod: params.paymentMethod,
+      date: todayIso,
+      items: resolvedItems,
+    });
+  }
+
+  public getBuyerOrders(user?: UserAccount | null): SalesOrder[] {
+    const target = user !== undefined ? user : this.getCurrentUser();
+    if (!target) return [];
+    const orders = this.data.salesOrders || [];
+    const filtered = orders.filter(
+      (o) =>
+        o.createdByUserId === target.id ||
+        (Boolean(target.linkedCustomerId) && o.customerId === target.linkedCustomerId)
+    );
+    return [...filtered].sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      return b.invoiceNo.localeCompare(a.invoiceNo);
+    });
   }
 
   // =====================================================================
@@ -10039,6 +10302,820 @@ export class ERPManager {
       extractedAt,
       statements,
       notes,
+    };
+  }
+
+  public buildEmkmBusinessProcessReportDataset(
+    language: 'id' | 'en' = 'id'
+  ): EmkmBusinessProcessReportDataset {
+    const isId = language === 'id';
+    const calkDataset = this.buildFinancialStatementsCalkDataset(language);
+    const statements = calkDataset.statements;
+    const bounds = this.getExportDateBounds();
+    const pettyCash = this.getPettyCashState().config;
+    const accounts = [...(this.data.chartOfAccounts || [])].sort((a, b) =>
+      a.code.localeCompare(b.code)
+    );
+    const accountMap = new Map<string, Account>(accounts.map((a) => [a.code, a]));
+    const users = (this.data.users && this.data.users.length > 0 ? this.data.users : getDefaultUsers()).filter(
+      (u) => u.isActive && u.role !== 'BUYER'
+    );
+
+    const sortedJournals = [...(this.data.journalEntries || [])].sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      return d !== 0 ? d : a.id.localeCompare(b.id);
+    });
+
+    const categoryMap = new Map(
+      JOURNAL_CATEGORY_META.map((c) => [c.key, isId ? c.label : c.labelEn])
+    );
+
+    // Build chronological running ledger history per account so every event's
+    // Buku Besar (DR, CR, RB) matches the real STEPLAB General Ledger.
+    type AccountLedgerTrailItem = {
+      journalId: string;
+      kode: string;
+      tanggal: string;
+      memo: string;
+      dr: number;
+      cr: number;
+      rb: number;
+    };
+    const runningByAccount = new Map<string, number>();
+    const ledgerHistoryByAccount = new Map<string, AccountLedgerTrailItem[]>();
+
+    for (const je of sortedJournals) {
+      const formattedDate = formatIndoLongDate(je.date);
+      for (const line of je.lines) {
+        const acc = accountMap.get(line.accountCode);
+        const normal: NormalBalance = acc?.normal || 'DEBIT';
+        const prevRb = runningByAccount.get(line.accountCode) || 0;
+        const delta = normal === 'CREDIT' ? line.credit - line.debit : line.debit - line.credit;
+        const nextRb = prevRb + delta;
+        runningByAccount.set(line.accountCode, nextRb);
+
+        const list = ledgerHistoryByAccount.get(line.accountCode) || [];
+        list.push({
+          journalId: je.id,
+          kode: je.refNo,
+          tanggal: formattedDate,
+          memo: je.eventTitle || je.memo,
+          dr: line.debit,
+          cr: line.credit,
+          rb: nextRb,
+        });
+        ledgerHistoryByAccount.set(line.accountCode, list);
+      }
+    }
+
+    const buildProcessedEvents = (entries: JournalEntry[]): EmkmProcessedEvent[] => {
+      return entries.map((je, idx) => {
+        const formattedDate = formatIndoLongDate(je.date);
+        const amount = je.lines.reduce((s, l) => s + (l.debit || 0), 0);
+
+        const journalRows = je.lines.map((l) => ({
+          kode: je.refNo,
+          tanggal: formattedDate,
+          accountName: l.accountName,
+          isCredit: l.credit > 0 && l.debit === 0,
+          dr: l.debit,
+          cr: l.credit,
+          pr: l.accountCode,
+          check: 'V',
+        }));
+
+        const buildLedgerBlocks = (side: 'DEBIT' | 'CREDIT'): EmkmEventLedgerAccountBlock[] => {
+          const seen = new Set<string>();
+          const blocks: EmkmEventLedgerAccountBlock[] = [];
+          for (const l of je.lines) {
+            const matchesSide = side === 'DEBIT' ? l.debit > 0 : l.credit > 0;
+            if (!matchesSide || seen.has(l.accountCode)) continue;
+            seen.add(l.accountCode);
+
+            const acc = accountMap.get(l.accountCode);
+            const fullHistory = ledgerHistoryByAccount.get(l.accountCode) || [];
+            const upToIdx = fullHistory.findIndex((item) => item.journalId === je.id);
+            const sliceEnd = upToIdx >= 0 ? upToIdx + 1 : fullHistory.length;
+            const sliceStart = Math.max(0, sliceEnd - 5);
+            const windowRows = fullHistory.slice(sliceStart, sliceEnd).map((item) => ({
+              kode: item.kode,
+              tanggal: item.tanggal,
+              memo: item.memo,
+              dr: item.dr,
+              cr: item.cr,
+              rb: item.rb,
+              isCurrentEvent: item.journalId === je.id,
+            }));
+
+            blocks.push({
+              side,
+              accountCode: l.accountCode,
+              accountName: acc?.name || l.accountName,
+              normal: acc?.normal || 'DEBIT',
+              rows: windowRows,
+              endingBalance: windowRows.length > 0 ? windowRows[windowRows.length - 1].rb : 0,
+            });
+          }
+          return blocks;
+        };
+
+        return {
+          eventNumber: idx + 1,
+          journalId: je.id,
+          refNo: je.refNo,
+          date: je.date,
+          formattedDate,
+          title: je.eventTitle || je.memo,
+          memo: je.memo,
+          amount,
+          journalRows,
+          debitLedgers: buildLedgerBlocks('DEBIT'),
+          creditLedgers: buildLedgerBlocks('CREDIT'),
+        };
+      });
+    };
+
+    const toEventRows = (entries: JournalEntry[]): EmkmEventRow[] =>
+      entries.map((je, idx) => {
+        const cat = classifyJournalCategory(je);
+        return {
+          no: idx + 1,
+          id: je.id,
+          date: je.date,
+          formattedDate: formatIndoLongDate(je.date),
+          refNo: je.refNo,
+          eventDescription: je.eventTitle || je.memo,
+          categoryLabel: categoryMap.get(cat) || 'Jurnal Umum',
+          amount: je.lines.reduce((s, l) => s + (l.debit || 0), 0),
+        };
+      });
+
+    const isPurchaseEvent = (je: JournalEntry): boolean => {
+      const cat = classifyJournalCategory(je);
+      const ref = (je.refNo || '').toUpperCase();
+      return (
+        cat === 'PURCHASE' ||
+        ref.startsWith('PO-') ||
+        ref.startsWith('RST-') ||
+        ref.startsWith('RET-PB-') ||
+        ref.startsWith('BYR-AP-')
+      );
+    };
+
+    const isSalesEvent = (je: JournalEntry): boolean => {
+      const cat = classifyJournalCategory(je);
+      const ref = (je.refNo || '').toUpperCase();
+      return (
+        cat === 'SALES' ||
+        ref.startsWith('INV-') ||
+        ref.startsWith('POS-') ||
+        ref.startsWith('RET-PJ-') ||
+        ref.startsWith('BYR-AR-')
+      );
+    };
+
+    const purchaseJournals = sortedJournals.filter(isPurchaseEvent);
+    const salesJournals = sortedJournals.filter((je) => !isPurchaseEvent(je) && isSalesEvent(je));
+    const reportingJournals = sortedJournals.filter(
+      (je) => !isPurchaseEvent(je) && !isSalesEvent(je)
+    );
+
+    const initialOpeningJournals = sortedJournals.filter((je) => {
+      const ref = (je.refNo || '').toUpperCase();
+      return (
+        ref.startsWith('MODAL-') ||
+        ref.startsWith('KK-INIT-') ||
+        je.date === bounds.minDate
+      );
+    });
+
+    const coaCategoryMap = new Map(this.getAccountCategories().map((c) => [c.id, c]));
+    const coaRows: EmkmCoaRow[] = accounts.map((acc) => {
+      const cat = acc.categoryId ? coaCategoryMap.get(acc.categoryId) : undefined;
+      const typeLabel =
+        acc.type === 'ASSET'
+          ? isId
+            ? 'Aset'
+            : 'Asset'
+          : acc.type === 'LIABILITY'
+          ? isId
+            ? 'Liabilitas'
+            : 'Liability'
+          : acc.type === 'EQUITY'
+          ? isId
+            ? 'Ekuitas'
+            : 'Equity'
+          : acc.type === 'REVENUE'
+          ? isId
+            ? 'Pendapatan'
+            : 'Revenue'
+          : acc.type === 'COGS'
+          ? isId
+            ? 'Beban Pokok (HPP)'
+            : 'COGS'
+          : isId
+          ? 'Beban Operasional'
+          : 'Expense';
+      const normalLabel = acc.normal === 'DEBIT' ? 'Debet' : 'Kredit';
+      const isContra = Boolean(cat && acc.normal !== cat.defaultNormal);
+      const contraHint = isContra ? (isId ? ' · Akun Kontra' : ' · Contra Account') : '';
+      return {
+        code: acc.code,
+        name: acc.name,
+        accountType: acc.type,
+        normal: acc.normal,
+        description: `${typeLabel}${cat ? ` (${cat.name})` : ''} · Saldo Normal ${normalLabel}${contraHint}`,
+      };
+    });
+
+    const fmtRp = (v: number) => `Rp ${Math.round(v).toLocaleString('id-ID')}`;
+    const totalProducts = (this.data.products || []).length;
+    const totalServices = (this.data.services || []).length;
+    const totalVendors = (this.data.vendors || []).length;
+    const totalCustomers = (this.data.customers || []).length;
+
+    const cover = {
+      programTitle: 'SME Accounting in Action',
+      tagline: isId
+        ? 'Memahami perjalanan entitas mikro, kecil, dan menengah bidang ritel alas kaki & perawatan sepatu dari aspek proses bisnis, perlakuan akuntansi SAK EMKM, dan sistem informasinya'
+        : 'Understanding MSME footwear retail and shoe care operations through business processes, SAK EMKM accounting treatment, and ERP information systems',
+      conceptualTeam: users
+        .filter((u) => u.role !== 'BUYER')
+        .map((u) => `${u.name} (${formatUserRoleLabel(u.role, language)})`),
+      entityName: 'STEPLAB — Footwear Retail, Outsole Parts & Pro Shoe Care',
+      businessFields: isId
+        ? [
+            'Sneakers, Sepatu Olahraga & Sepatu Formal',
+            'Sandal, Insole, Outsole & Suku Cadang Alas Kaki',
+            'Jasa Perawatan, Deep Clean & Reparasi Sepatu Profesional',
+          ]
+        : [
+            'Sneakers, Athletic & Formal Footwear Retail',
+            'Sandals, Insoles, Outsoles & Shoe Components',
+            'Professional Shoe Care, Deep Clean & Repair Services',
+          ],
+      headOffice: 'Jl. Kemang Raya No. 88, Jakarta Selatan 12730',
+      periodLabel: calkDataset.periodLabel,
+      generatedAt: calkDataset.extractedAt,
+    };
+
+    const toc = isId
+      ? [
+          { id: 'sec-cover', sectionNo: '00', title: 'Halaman Sampul', subtitle: 'Identitas program, tim konseptor, dan entitas STEPLAB' },
+          { id: 'sec-profile', sectionNo: '01', title: 'Profil EMKM & Deskripsi Singkat', subtitle: 'Gambaran operasional, produk, layanan, vendor & pelanggan' },
+          { id: 'sec-policies', sectionNo: '02', title: 'Kebijakan Usaha & Akuntansi', subtitle: 'Kerangka SAK EMKM, FIFO, Kas Kecil, Piutang/CKP & Aset Tetap' },
+          { id: 'sec-coa', sectionNo: '03', title: 'Bagan Akun (Chart of Accounts)', subtitle: `${coaRows.length} akun terdaftar beserta saldo normal` },
+          { id: 'sec-events', sectionNo: '04', title: 'Event Awal & Kronologi Transaksi', subtitle: `${sortedJournals.length} transaksi kronologis periode berjalan` },
+          { id: 'sec-purchase', sectionNo: '05', title: 'Sub Sistem Pembelian', subtitle: `Use case, form, jurnal khusus, penyimpanan & ${purchaseJournals.length} pemrosesan event` },
+          { id: 'sec-sales', sectionNo: '06', title: 'Sub Sistem Penjualan', subtitle: `Use case, form, jurnal khusus, penyimpanan & ${salesJournals.length} pemrosesan event` },
+          { id: 'sec-reporting', sectionNo: '07', title: 'Sub Sistem Pelaporan Keuangan', subtitle: `Siklus posting, AJP, ${reportingJournals.length} event penunjang & laporan SAK EMKM` },
+          { id: 'sec-statements', sectionNo: '08', title: 'Laporan Laba Rugi, Perubahan Ekuitas & Posisi Keuangan', subtitle: 'Format terhubung nomor Note CALK' },
+          { id: 'sec-calk', sectionNo: '09', title: 'Catatan Atas Laporan Keuangan (CALK)', subtitle: `${calkDataset.notes.length} catatan pengungkapan SAK EMKM` },
+          { id: 'sec-authors', sectionNo: '10', title: 'Profil Penyusun (Back Cover)', subtitle: 'Tim pengelola dan konsultan proses bisnis STEPLAB' },
+        ]
+      : [
+          { id: 'sec-cover', sectionNo: '00', title: 'Cover Page', subtitle: 'Program identity, conceptual team & STEPLAB entity' },
+          { id: 'sec-profile', sectionNo: '01', title: 'MSME Profile & Summary', subtitle: 'Operations, products, services, vendors & customers' },
+          { id: 'sec-policies', sectionNo: '02', title: 'Business & Accounting Policies', subtitle: 'SAK EMKM framework, FIFO, Petty Cash & Fixed Assets' },
+          { id: 'sec-coa', sectionNo: '03', title: 'Chart of Accounts', subtitle: `${coaRows.length} registered accounts` },
+          { id: 'sec-events', sectionNo: '04', title: 'Initial & Chronological Events', subtitle: `${sortedJournals.length} chronological events` },
+          { id: 'sec-purchase', sectionNo: '05', title: 'Purchasing Subsystem', subtitle: `${purchaseJournals.length} processed events` },
+          { id: 'sec-sales', sectionNo: '06', title: 'Sales Subsystem', subtitle: `${salesJournals.length} processed events` },
+          { id: 'sec-reporting', sectionNo: '07', title: 'Financial Reporting Subsystem', subtitle: `${reportingJournals.length} reporting events` },
+          { id: 'sec-statements', sectionNo: '08', title: 'Financial Statements (with CALK Notes)', subtitle: 'Income Statement, Equity & Two-Sided Balance Sheet' },
+          { id: 'sec-calk', sectionNo: '09', title: 'Notes to Financial Statements (CALK)', subtitle: `${calkDataset.notes.length} SAK EMKM disclosures` },
+          { id: 'sec-authors', sectionNo: '10', title: 'Author Profiles (Back Cover)', subtitle: 'STEPLAB management and business process team' },
+        ];
+
+    const profile = {
+      summaryParagraph: isId
+        ? `STEPLAB adalah entitas usaha mikro, kecil, dan menengah (UMKM) yang bergerak di bidang ritel dan grosir alas kaki (sneakers, sepatu olahraga, sepatu formal kulit, dan sandal) sekaligus penyedia suku cadang sol serta jasa perawatan dan reparasi sepatu profesional. Entitas berkantor pusat dan mengoperasikan showroom sekaligus workshop di Jl. Kemang Raya No. 88, Jakarta Selatan, dengan dukungan sistem informasi akuntansi terintegrasi berbasis SAK EMKM.`
+        : `STEPLAB is an MSME retail and wholesale business specializing in footwear (sneakers, running shoes, formal leather shoes, sandals), outsole spare parts, and professional shoe care & repair services, headquartered in South Jakarta with an integrated SAK EMKM ERP ledger.`,
+      shortDescription: isId
+        ? `Saat ini STEPLAB mengelola ${totalProducts} SKU produk alas kaki dan aksesori dengan metode persediaan Perpetual FIFO/Moving Average/Selective, ${totalServices} paket layanan cuci & reparasi sepatu, ${totalVendors} mitra pemasok resmi, serta melayani ${totalCustomers} segmen pelanggan ritel, komunitas, dan korporat dengan ${sortedJournals.length} jurnal transaksi berimbang.`
+        : `STEPLAB currently manages ${totalProducts} footwear & accessory SKUs, ${totalServices} shoe care services, ${totalVendors} active suppliers, and ${totalCustomers} customer accounts across ${sortedJournals.length} balanced journal entries.`,
+      facts: [
+        { label: isId ? 'Nama Entitas' : 'Entity Name', value: 'STEPLAB' },
+        { label: isId ? 'Lokasi Workshop & Toko' : 'Head Office', value: 'Jl. Kemang Raya No. 88, Jakarta Selatan' },
+        { label: isId ? 'Katalog Barang & Jasa' : 'Catalog Scope', value: `${totalProducts} Produk · ${totalServices} Layanan Jasa` },
+        { label: isId ? 'Jaringan Mitra' : 'Partner Network', value: `${totalVendors} Pemasok · ${totalCustomers} Pelanggan` },
+        { label: isId ? 'Kerangka Akuntansi' : 'Framework', value: 'SAK EMKM (IAI) — Perpetual Double-Entry' },
+        { label: isId ? 'Periode Pelaporan' : 'Period', value: calkDataset.periodLabel },
+      ],
+      highlights: [
+        {
+          title: isId ? 'Segmen Ritel & Komunitas' : 'Retail & Community Sales',
+          detail: isId
+            ? 'Penjualan tunai, transfer Bank BCA, dan penjualan kredit dengan termin diskon 2/10, n/30 melalui modul Kasir POS & Piutang.'
+            : 'Cash, BCA bank transfer, and credit sales with 2/10, n/30 terms via POS and AR management.',
+        },
+        {
+          title: isId ? 'Workshop Pro Shoe Care' : 'Pro Shoe Care Workshop',
+          detail: isId
+            ? 'Layanan Deep Clean, Unyellowing, Reglue Sol, dan Jahit Sol yang diakui langsung ke akun Pendapatan Jasa Perawatan (4-1002).'
+            : 'Deep Clean, Unyellowing, Reglue, and Stitching services recognized directly to Service Revenue (4-1002).',
+        },
+        {
+          title: isId ? 'Tata Kelola Multi-Peran' : 'Multi-Role Governance',
+          detail: isId
+            ? 'Pemisahan wewenang Pemilik, Bendahara, Kasir POS, dan Staf Gudang dengan jejak audit penginput di setiap jurnal.'
+            : 'Segregated permissions across Owner, Treasurer, Cashier, and Warehouse Staff with journal audit trails.',
+        },
+      ],
+    };
+
+    const policies = isId
+      ? [
+          {
+            code: 'KU-01',
+            title: 'Standar Penyusunan & Dasar Pengukuran (SAK EMKM)',
+            description:
+              'Seluruh transaksi dicatat menggunakan sistem pembukuan berpasangan (Double-Entry) berbasis biaya historis dan asumsi kelangsungan usaha dengan mata uang pelaporan Rupiah (IDR).',
+          },
+          {
+            code: 'KU-02',
+            title: 'Kebijakan Pengelolaan Kas, Bank & Kas Kecil',
+            description: `Penerimaan dan pengeluaran operasional utama dipisahkan antara Kas Tunai (1-1001) dan Rekening Bank BCA (1-1002). Dana Kas Kecil (1-1007) saat ini dikelola dengan metode ${
+              pettyCash.method === 'IMPREST' ? 'Dana Tetap (Imprest)' : 'Dana Fluktuatif (Fluctuating)'
+            } berplafon ${fmtRp(pettyCash.ceilingAmount)} dengan pengisian kembali yang wajib disetujui Pemilik atau Bendahara.`,
+          },
+          {
+            code: 'KU-03',
+            title: 'Kebijakan Persediaan & Penentuan HPP',
+            description:
+              'Persediaan barang dagang (1-1004) dicatat secara perpetual. Biaya perolehan mencakup harga beli bersih dan ongkos angkut pembelian, sementara potongan faktur langsung dan diskon termin pembelian dikreditkan ke akun kontra HPP Diskon Pembelian (5-1002).',
+          },
+          {
+            code: 'KU-04',
+            title: 'Kebijakan Penjualan Kredit, Diskon & Piutang',
+            description:
+              'Diskon dagang langsung dan diskon pelunasan awal piutang (2/10, n/30) dicatat ke akun kontra Pendapatan Diskon & Potongan Penjualan (4-1003). Risiko piutang tak tertagih diukur secara berkala melalui Cadangan Kerugian Piutang (1-1008).',
+          },
+          {
+            code: 'KU-05',
+            title: 'Kebijakan Aset Tetap, SDA, Tak Berwujud & AJP',
+            description:
+              'Aset tetap disusutkan secara sistematis menggunakan metode yang sesuai (Garis Lurus, Saldo Menurun Ganda, Jam Kerja, atau Jumlah Angka Tahun). Asuransi dibayar di muka diamortisasi secara berkala melalui Jurnal Penyesuaian (AJP).',
+          },
+        ]
+      : [
+          {
+            code: 'BP-01',
+            title: 'Reporting Framework (SAK EMKM)',
+            description: 'Double-entry historical-cost accounting in Indonesian Rupiah (IDR) under going concern.',
+          },
+          {
+            code: 'BP-02',
+            title: 'Cash, Bank & Petty Cash Policy',
+            description: `Petty Cash (1-1007) runs under ${pettyCash.method} with ceiling ${fmtRp(pettyCash.ceilingAmount)}, subject to Treasurer/Owner approval.`,
+          },
+          {
+            code: 'BP-03',
+            title: 'Inventory & COGS Valuation',
+            description: 'Perpetual inventory system (FIFO / Moving Average / Selective) with freight capitalization and contra-COGS discounts (5-1002).',
+          },
+          {
+            code: 'BP-04',
+            title: 'Credit Sales, Discounts & Receivables',
+            description: 'Sales trade & settlement discounts tracked in 4-1003; credit loss allowance provisioned in 1-1008.',
+          },
+          {
+            code: 'BP-05',
+            title: 'Fixed Assets, Natural Resources & Adjustments',
+            description: 'Systematic depreciation/depletion/amortization posted via end-of-period adjusting journal entries.',
+          },
+        ];
+
+    const purchaseSubsystem = {
+      key: 'PURCHASE' as const,
+      title: isId ? 'Sub Sistem Pembelian & Utang Pemasok' : 'Purchasing & Payables Subsystem',
+      useCaseAndProcess: isId
+        ? [
+            'Use Case 1 — Perencanaan & Pemesanan Restok Barang (Restock Inventory): Staf Gudang atau Pemilik memilih produk dan pemasok (20 vendor terdaftar), mengisi kuantitas batch, harga beli satuan, ongkos angkut pembelian, potongan faktur langsung, serta memilih sumber pembayaran (Tunai, Transfer BCA, atau Kredit dengan termin seperti 2/10, n/30).',
+            'Use Case 2 — Penerimaan Barang & Pembentukan Batch FIFO: Sistem secara otomatis menciptakan batch persediaan baru, menghitung harga pokok efektif per unit (termasuk ongkos angkut), mencatat kartu mutasi IN_PURCHASE, serta memposting jurnal persediaan.',
+            'Use Case 3 — Retur Pembelian Barang Cacat (Purchase Return): Mengurangi sisa kuantitas batch terkait, mencatat mutasi OUT_RETURN_PURCHASE, dan mengurangi Utang Usaha (2-1001) atau mengembalikan kas/bank.',
+            'Use Case 4 — Pelunasan Utang Dagang & Diskon Termin: Bendahara atau Pemilik memproses pembayaran faktur utang pemasok dan secara otomatis mengakui penghematan diskon termin ke akun Diskon Pembelian (5-1002).',
+          ]
+        : [
+            'Use Case 1 — Inventory Restocking & Vendor Purchasing with freight, direct invoice discount, and cash/bank/credit terms.',
+            'Use Case 2 — Automated FIFO/Moving Average Batch Valuation & Stock Card Logging.',
+            'Use Case 3 — Purchase Returns reducing batch stock and vendor payables/cash.',
+            'Use Case 4 — Vendor Payable Settlement with automatic term discount capture (5-1002).',
+          ],
+      formsAndReports: [
+        { name: isId ? 'Form Restok & Pembelian Barang' : 'Restock & Purchase Form', role: isId ? 'Input pembelian batch baru, ongkir & diskon faktur' : 'Batch purchase entry' },
+        { name: isId ? 'Panel Utang Pemasok & Diskon Pembelian' : 'Payables & Purchase Discount View', role: isId ? 'Monitoring jatuh tempo & pelunasan termin' : 'AP aging & settlement' },
+        { name: isId ? 'Kartu Persediaan FIFO & Mutasi Stok' : 'FIFO Inventory Card & Stock Report', role: isId ? 'Pelacakan lapisan batch masuk dan retur beli' : 'FIFO layer tracking' },
+      ],
+      standardJournals: [
+        {
+          code: 'JU-PB-01',
+          name: isId ? 'Pembelian Persediaan (Tunai / Bank / Kredit)' : 'Inventory Purchase',
+          pattern: 'Dr. Persediaan (1-1004)  |  Cr. Diskon Pembelian (5-1002) [jika ada]  |  Cr. Kas / Bank / Utang Usaha (2-1001)',
+        },
+        {
+          code: 'JU-PB-02',
+          name: isId ? 'Retur Pembelian ke Vendor' : 'Purchase Return',
+          pattern: 'Dr. Utang Usaha (2-1001) / Kas / Bank  |  Cr. Persediaan (1-1004)',
+        },
+        {
+          code: 'JU-PB-03',
+          name: isId ? 'Pelunasan Utang Usaha dengan Diskon Termin' : 'AP Settlement with Term Discount',
+          pattern: 'Dr. Utang Usaha (2-1001)  |  Cr. Diskon Pembelian (5-1002)  |  Cr. Kas Tunai / Bank BCA',
+        },
+      ],
+      dataStorage: [
+        { storeName: 'purchaseOrders', recordCount: (this.data.purchaseOrders || []).length, description: isId ? 'Arsip faktur pembelian barang & ongkos angkut' : 'Purchase order records' },
+        { storeName: 'inventoryBatches', recordCount: (this.data.inventoryBatches || []).length, description: isId ? 'Lapisan batch FIFO/Moving Average aktif & historis' : 'Inventory batch layers' },
+        { storeName: 'payables', recordCount: (this.data.payables || []).length, description: isId ? 'Kartu utang pemasok beserta termin & riwayat bayar' : 'Vendor payable ledger' },
+        { storeName: 'purchaseReturns', recordCount: (this.data.purchaseReturns || []).length, description: isId ? 'Catatan retur barang kembali ke vendor' : 'Purchase return records' },
+      ],
+      events: toEventRows(purchaseJournals),
+      processedEvents: buildProcessedEvents(purchaseJournals),
+    };
+
+    const salesSubsystem = {
+      key: 'SALES' as const,
+      title: isId ? 'Sub Sistem Penjualan, Layanan Jasa & Piutang' : 'Sales, Services & Receivables Subsystem',
+      useCaseAndProcess: isId
+        ? [
+            'Use Case 1 — Penjualan Ritel/Grosir & Jasa Perawatan di Kasir POS: Kasir memilih item sepatu/aksesori atau paket jasa cuci sepatu, menerapkan diskon dagang langsung bila ada, lalu menyelesaikan pembayaran Tunai, Transfer Bank BCA, atau Piutang Kredit.',
+            'Use Case 2 — Alokasi HPP Otomatis (Perpetual FIFO / Moving Average / Selective): Setiap unit barang terjual langsung mengonsumsi lapisan batch tertua (FIFO) atau rata-rata bergerak sehingga Laba Kotor langsung akurat.',
+            'Use Case 3 — Retur Penjualan Pelanggan (Sales Return): Membalik sebagian pendapatan dan HPP serta mengembalikan stok ke batch persediaan.',
+            'Use Case 4 — Penagihan Piutang, Diskon Termin & Penyisihan CKP: Mencatat pelunasan piutang pelanggan (termasuk diskon termin 2/10, n/30 ke akun 4-1003) dan membentuk Cadangan Kerugian Piutang (1-1008).',
+          ]
+        : [
+            'Use Case 1 — Retail/Wholesale Footwear & Shoe Care Service POS Checkout.',
+            'Use Case 2 — Automated Perpetual FIFO / Moving Average COGS Allocation.',
+            'Use Case 3 — Sales Return Processing restoring stock and reversing revenue/COGS.',
+            'Use Case 4 — Receivable Collection, Early Discounts (4-1003) & Bad Debt Allowance (1-1008).',
+          ],
+      formsAndReports: [
+        { name: isId ? 'Kasir POS & Etalase Storefront' : 'POS Terminal & Storefront', role: isId ? 'Transaksi penjualan barang & jasa cuci sepatu' : 'Checkout & service billing' },
+        { name: isId ? 'Faktur Penjualan & Bukti Transaksi' : 'Sales Invoice Modal', role: isId ? 'Struk dan rincian HPP / diskon transaksi' : 'Invoice printout' },
+        { name: isId ? 'Manajemen Piutang Usaha & CKP' : 'Receivables & Allowance View', role: isId ? 'Kartu piutang, termin 2/10 n/30 & penyisihan' : 'AR collection & allowance' },
+      ],
+      standardJournals: [
+        {
+          code: 'JU-PJ-01',
+          name: isId ? 'Penjualan Barang & Jasa (Tunai / Bank / Kredit)' : 'Merchandise & Service Sales',
+          pattern: 'Dr. Kas/Bank/Piutang (1-1003)  |  Dr. Diskon Penjualan (4-1003)  |  Cr. Penjualan Barang (4-1001) & Jasa (4-1002) + Dr. HPP (5-1001) / Cr. Persediaan (1-1004)',
+        },
+        {
+          code: 'JU-PJ-02',
+          name: isId ? 'Retur Penjualan Pelanggan' : 'Sales Return',
+          pattern: 'Dr. Penjualan (4-1001)  |  Cr. Piutang / Kas / Bank  +  Dr. Persediaan (1-1004)  |  Cr. HPP (5-1001)',
+        },
+        {
+          code: 'JU-PJ-03',
+          name: isId ? 'Pelunasan Piutang Usaha & Penyisihan CKP' : 'AR Collection & Bad Debt Allowance',
+          pattern: 'Dr. Kas/Bank + Dr. Diskon Penjualan (4-1003)  |  Cr. Piutang Usaha (1-1003)  ;  AJP: Dr. Beban Kerugian Piutang (6-1007) / Cr. CKP (1-1008)',
+        },
+      ],
+      dataStorage: [
+        { storeName: 'salesOrders', recordCount: (this.data.salesOrders || []).length, description: isId ? 'Seluruh faktur penjualan barang & jasa workshop' : 'Sales order records' },
+        { storeName: 'receivables', recordCount: (this.data.receivables || []).length, description: isId ? 'Sub-buku besar piutang pelanggan & riwayat cicilan' : 'Receivable sub-ledger' },
+        { storeName: 'salesReturns', recordCount: (this.data.salesReturns || []).length, description: isId ? 'Catatan retur penjualan & pemulihan stok' : 'Sales return records' },
+        { storeName: 'allowanceRecords', recordCount: (this.data.allowanceRecords || []).length, description: isId ? 'Histori penyisihan Cadangan Kerugian Piutang' : 'Allowance history' },
+      ],
+      events: toEventRows(salesJournals),
+      processedEvents: buildProcessedEvents(salesJournals),
+    };
+
+    const reportingSubsystem = {
+      key: 'REPORTING' as const,
+      title: isId ? 'Sub Sistem Pelaporan Keuangan & Penyesuaian' : 'Financial Reporting & Adjusting Subsystem',
+      useCaseAndProcess: isId
+        ? [
+            'Use Case 1 — Pencatatan Transaksi Penunjang (Modal, Kas Kecil, Beban, Gaji, Aset Tetap, Pinjaman & Obligasi): Seluruh mutasi non-dagang diposting melalui modal konfirmasi akuntansi dengan keseimbangan Debit = Kredit.',
+            'Use Case 2 — Jurnal Penyesuaian Akhir Periode (AJP): Mencatat penyusutan aset tetap, deplesi aset SDA, amortisasi asuransi 3 tahun & paten, serta reklasifikasi koreksi akun beban.',
+            'Use Case 3 — Posting Otomatis ke Buku Besar & Neraca Saldo: Setiap jurnal langsung memperbarui saldo berjalan seluruh akun COA tanpa proses tutup buku manual yang rawan selisih.',
+            'Use Case 4 — Penyusunan Laporan Keuangan SAK EMKM, CALK & Ekspor Multi-Format: Menghasilkan Laba Rugi, Perubahan Ekuitas, Posisi Keuangan, Catatan Atas Laporan Keuangan (CALK), Excel, CSV, Word (.doc), dan Cetak PDF.',
+          ]
+        : [
+            'Use Case 1 — Capital, Petty Cash, Payroll, Fixed Assets & Financing Journal Entries.',
+            'Use Case 2 — Period-End Adjusting Journal Entries (Depreciation, Amortization & Reclassification).',
+            'Use Case 3 — Real-Time General Ledger & Trial Balance Aggregation.',
+            'Use Case 4 — SAK EMKM Financial Statements, CALK, Excel, Word & Print PDF Output.',
+          ],
+      formsAndReports: [
+        { name: isId ? 'Form Jurnal Umum, Beban, Aset Tetap & Modal' : 'General Journal, Expense, Asset & Capital Forms', role: isId ? 'Input AJP, penggajian, pengadaan aset & setoran modal' : 'Adjustments & non-trade entries' },
+        { name: isId ? 'Buku Besar & Neraca Saldo Real-Time' : 'General Ledger & Trial Balance', role: isId ? 'Verifikasi keseimbangan Debit vs Kredit setiap saat' : 'Live ledger verification' },
+        { name: isId ? 'Laporan Keuangan SAK EMKM + CALK + Dokumen EMKM' : 'SAK EMKM Statements, CALK & Full EMKM Document', role: isId ? 'Pelaporan resmi & ekspor Excel / Word / PDF' : 'Official reporting & exports' },
+      ],
+      standardJournals: [
+        {
+          code: 'JU-PK-01',
+          name: isId ? 'Setoran Modal & Pembentukan Kas Kecil' : 'Owner Capital & Petty Cash Establishment',
+          pattern: 'Dr. Kas / Bank / Persediaan / Aset  |  Cr. Modal Disetor (3-1001)',
+        },
+        {
+          code: 'JU-PK-02',
+          name: isId ? 'Jurnal Penyesuaian (Penyusutan, Amortisasi & Reklasifikasi)' : 'Adjusting Entries',
+          pattern: 'Dr. Beban Penyusutan / Amortisasi / Asuransi  |  Cr. Akumulasi Penyusutan / Asuransi Dibayar Di Muka (1-1005)',
+        },
+        {
+          code: 'JU-PK-03',
+          name: isId ? 'Beban Operasional, Penggajian & Kas Kecil' : 'Operating Expenses, Payroll & Petty Cash',
+          pattern: 'Dr. Beban Gaji / Listrik / Pemasaran / Workshop  |  Cr. Kas Tunai / Bank BCA / Kas Kecil (1-1007)',
+        },
+      ],
+      dataStorage: [
+        { storeName: 'journalEntries', recordCount: sortedJournals.length, description: isId ? 'Jurnal umum & khusus berpasangan seluruh transaksi' : 'Master journal ledger' },
+        { storeName: 'chartOfAccounts', recordCount: accounts.length, description: isId ? 'Bagan Akun (COA) & saldo normal SAK EMKM' : 'Chart of accounts' },
+        { storeName: 'fixedAssets', recordCount: (this.data.fixedAssets || []).length, description: isId ? 'Daftar aset tetap, SDA & aset tak berwujud' : 'Fixed & intangible assets' },
+        { storeName: 'calkNotes', recordCount: calkDataset.notes.length, description: isId ? 'Catatan pengungkapan CALK otomatis & catatan kustom' : 'CALK disclosures' },
+      ],
+      events: toEventRows(reportingJournals),
+      processedEvents: buildProcessedEvents(reportingJournals),
+    };
+
+    const hasAct = (a: { balance: number; debit: number; credit: number }) =>
+      a.balance !== 0 || a.debit !== 0 || a.credit !== 0;
+
+    // Laporan Laba Rugi lines with CALK Note refs
+    const incomeLines: EmkmStatementNoteLine[] = [];
+    incomeLines.push({ code: '', label: isId ? 'Pendapatan Usaha' : 'Operating Revenue', amount: 0, noteRef: '', isSectionHeader: true });
+    for (const a of statements.incomeStatement.revenueAccounts.filter(hasAct)) {
+      incomeLines.push({
+        code: a.code,
+        label: a.name,
+        amount: a.balance,
+        noteRef: isId ? 'Catatan 10' : 'Note 10',
+        isNegative: a.balance < 0,
+      });
+    }
+    incomeLines.push({
+      code: '',
+      label: isId ? 'Jumlah Pendapatan Bersih' : 'Total Net Revenue',
+      amount: statements.incomeStatement.totalRevenue,
+      noteRef: isId ? 'Catatan 10' : 'Note 10',
+      isTotal: true,
+    });
+
+    incomeLines.push({ code: '', label: isId ? 'Beban Pokok Penjualan (HPP)' : 'Cost of Goods Sold', amount: 0, noteRef: '', isSectionHeader: true });
+    for (const a of statements.incomeStatement.cogsAccounts.filter(hasAct)) {
+      const signedVal = a.normal === 'CREDIT' ? -a.balance : a.balance;
+      incomeLines.push({
+        code: a.code,
+        label: a.name,
+        amount: signedVal,
+        noteRef: isId ? 'Catatan 11' : 'Note 11',
+        isNegative: signedVal < 0,
+      });
+    }
+    incomeLines.push({
+      code: '',
+      label: isId ? 'Jumlah Beban Pokok Bersih' : 'Total Net COGS',
+      amount: statements.incomeStatement.totalCOGS,
+      noteRef: isId ? 'Catatan 11' : 'Note 11',
+      isTotal: true,
+    });
+    incomeLines.push({
+      code: '',
+      label: isId ? 'Laba Kotor' : 'Gross Profit',
+      amount: statements.incomeStatement.grossProfit,
+      noteRef: isId ? 'Catatan 10–11' : 'Notes 10–11',
+      isTotal: true,
+    });
+
+    incomeLines.push({ code: '', label: isId ? 'Beban Operasional & Usaha' : 'Operating Expenses', amount: 0, noteRef: '', isSectionHeader: true });
+    for (const a of statements.incomeStatement.expenseAccounts.filter(hasAct)) {
+      incomeLines.push({
+        code: a.code,
+        label: a.name,
+        amount: a.balance,
+        noteRef: isId ? 'Catatan 11' : 'Note 11',
+      });
+    }
+    incomeLines.push({
+      code: '',
+      label: isId ? 'Jumlah Beban Operasional' : 'Total Operating Expenses',
+      amount: statements.incomeStatement.totalExpenses,
+      noteRef: isId ? 'Catatan 11' : 'Note 11',
+      isTotal: true,
+    });
+    incomeLines.push({
+      code: '',
+      label: isId ? 'LABA BERSIH PERIODE BERJALAN' : 'NET INCOME FOR PERIOD',
+      amount: statements.incomeStatement.netIncome,
+      noteRef: isId ? 'Catatan 10–11' : 'Notes 10–11',
+      isTotal: true,
+    });
+
+    // Laporan Perubahan Ekuitas lines
+    const eq = statements.equityStatement;
+    const equityLines: EmkmStatementNoteLine[] = [
+      {
+        code: '3-1001',
+        label: isId ? 'Modal Disetor Awal Usaha' : 'Initial Paid-in Capital',
+        amount: eq.initialCapital,
+        noteRef: isId ? 'Catatan 9' : 'Note 9',
+      },
+      {
+        code: '3-1001',
+        label: isId ? '(+) Penambahan Modal Disetor' : '(+) Additional Paid-in Capital',
+        amount: eq.additionalCapital || 0,
+        noteRef: isId ? 'Catatan 9' : 'Note 9',
+      },
+      {
+        code: '3-1002',
+        label: isId ? 'Saldo Laba Ditahan Awal' : 'Beginning Retained Earnings',
+        amount: eq.initialRetained,
+        noteRef: isId ? 'Catatan 9' : 'Note 9',
+      },
+      {
+        code: '',
+        label: isId ? '(+) Laba Bersih Periode Berjalan' : '(+) Net Income for Period',
+        amount: eq.netIncome,
+        noteRef: isId ? 'Catatan 10–11' : 'Notes 10–11',
+      },
+      {
+        code: '3-1003',
+        label: isId ? '(-) Prive / Penarikan Pemilik' : '(-) Owner Drawings',
+        amount: -Math.abs(eq.prive),
+        noteRef: isId ? 'Catatan 9' : 'Note 9',
+        isNegative: eq.prive > 0,
+      },
+      {
+        code: '',
+        label: isId ? 'TOTAL EKUITAS AKHIR' : 'TOTAL ENDING EQUITY',
+        amount: eq.totalEquity,
+        noteRef: isId ? 'Catatan 9' : 'Note 9',
+        isTotal: true,
+      },
+    ];
+
+    const assetNoteRef = (code: string) => {
+      if (code === '1-1001' || code === '1-1002' || code === '1-1007') return isId ? 'Catatan 3' : 'Note 3';
+      if (code === '1-1003' || code === '1-1008') return isId ? 'Catatan 4' : 'Note 4';
+      if (code === '1-1004' || code === '1-1006') return isId ? 'Catatan 5' : 'Note 5';
+      if (code === '1-1005') return isId ? 'Catatan 6' : 'Note 6';
+      if (code.startsWith('1-1')) return isId ? 'Catatan 3–6' : 'Notes 3–6';
+      return isId ? 'Catatan 7' : 'Note 7';
+    };
+
+    const balanceLeftAssets: EmkmStatementNoteLine[] = [];
+    const curAssets = statements.balanceSheet.assetAccounts.filter((a) => a.code.startsWith('1-1') && hasAct(a));
+    const nonCurAssets = statements.balanceSheet.assetAccounts.filter((a) => a.code.startsWith('1-2') && hasAct(a));
+    balanceLeftAssets.push({ code: '', label: isId ? 'Aset Lancar' : 'Current Assets', amount: 0, noteRef: '', isSectionHeader: true });
+    for (const a of curAssets) {
+      balanceLeftAssets.push({
+        code: a.code,
+        label: a.name,
+        amount: a.balance,
+        noteRef: assetNoteRef(a.code),
+        isNegative: a.balance < 0,
+      });
+    }
+    balanceLeftAssets.push({
+      code: '',
+      label: isId ? 'Jumlah Aset Lancar' : 'Total Current Assets',
+      amount: curAssets.reduce((s, a) => s + a.balance, 0),
+      noteRef: isId ? 'Catatan 3–6' : 'Notes 3–6',
+      isTotal: true,
+    });
+    if (nonCurAssets.length > 0) {
+      balanceLeftAssets.push({ code: '', label: isId ? 'Aset Tetap, SDA & Tak Berwujud' : 'Fixed, Natural & Intangible Assets', amount: 0, noteRef: '', isSectionHeader: true });
+      for (const a of nonCurAssets) {
+        balanceLeftAssets.push({
+          code: a.code,
+          label: a.name,
+          amount: a.balance,
+          noteRef: assetNoteRef(a.code),
+          isNegative: a.balance < 0,
+        });
+      }
+      balanceLeftAssets.push({
+        code: '',
+        label: isId ? 'Nilai Buku Aset Tidak Lancar' : 'Net Non-Current Assets',
+        amount: nonCurAssets.reduce((s, a) => s + a.balance, 0),
+        noteRef: isId ? 'Catatan 7' : 'Note 7',
+        isTotal: true,
+      });
+    }
+    balanceLeftAssets.push({
+      code: '',
+      label: isId ? 'TOTAL ASET' : 'TOTAL ASSETS',
+      amount: statements.balanceSheet.totalAssets,
+      noteRef: isId ? 'Catatan 3–7' : 'Notes 3–7',
+      isTotal: true,
+    });
+
+    const balanceRightLiabilitiesEquity: EmkmStatementNoteLine[] = [];
+    balanceRightLiabilitiesEquity.push({ code: '', label: isId ? 'Kewajiban / Liabilitas' : 'Liabilities', amount: 0, noteRef: '', isSectionHeader: true });
+    for (const a of statements.balanceSheet.liabilityAccounts.filter(hasAct)) {
+      balanceRightLiabilitiesEquity.push({
+        code: a.code,
+        label: a.name,
+        amount: a.balance,
+        noteRef: isId ? 'Catatan 8' : 'Note 8',
+      });
+    }
+    balanceRightLiabilitiesEquity.push({
+      code: '',
+      label: isId ? 'Jumlah Kewajiban' : 'Total Liabilities',
+      amount: statements.balanceSheet.totalLiabilities,
+      noteRef: isId ? 'Catatan 8' : 'Note 8',
+      isTotal: true,
+    });
+    balanceRightLiabilitiesEquity.push({ code: '', label: isId ? 'Ekuitas Pemilik' : 'Owner Equity', amount: 0, noteRef: '', isSectionHeader: true });
+    balanceRightLiabilitiesEquity.push({
+      code: '3-1001',
+      label: isId ? 'Modal Disetor Pemilik' : 'Paid-in Capital',
+      amount: eq.totalPaidInCapital ?? eq.initialCapital + (eq.additionalCapital || 0),
+      noteRef: isId ? 'Catatan 9' : 'Note 9',
+    });
+    balanceRightLiabilitiesEquity.push({
+      code: '3-1002',
+      label: isId ? 'Saldo Laba Ditahan Akhir' : 'Ending Retained Earnings',
+      amount: eq.endingRetained,
+      noteRef: isId ? 'Catatan 9' : 'Note 9',
+    });
+    balanceRightLiabilitiesEquity.push({
+      code: '',
+      label: isId ? 'Jumlah Ekuitas' : 'Total Equity',
+      amount: statements.balanceSheet.equity,
+      noteRef: isId ? 'Catatan 9' : 'Note 9',
+      isTotal: true,
+    });
+    balanceRightLiabilitiesEquity.push({
+      code: '',
+      label: isId ? 'TOTAL KEWAJIBAN & EKUITAS' : 'TOTAL LIABILITIES & EQUITY',
+      amount: statements.balanceSheet.totalLiabAndEquity,
+      noteRef: isId ? 'Catatan 8–9' : 'Notes 8–9',
+      isTotal: true,
+    });
+
+    const bioByRole = (role: UserRole, name: string): { bio: string; photoKey: EmkmBackCoverAuthor['photoKey'] } => {
+      if (role === 'OWNER') {
+        return {
+          photoKey: 'owner',
+          bio: isId
+            ? `${name} adalah Pemilik Usaha sekaligus konseptor utama STEPLAB yang mengarahkan strategi bisnis ritel alas kaki, kebijakan akuntansi SAK EMKM, pengadaan aset workshop, dan pengendalian internal keuangan usaha.`
+            : `${name} is the Owner and lead architect of STEPLAB overseeing retail strategy, SAK EMKM accounting policies, asset investments, and financial controls.`,
+        };
+      }
+      if (role === 'TREASURER') {
+        return {
+          photoKey: 'treasurer',
+          bio: isId
+            ? `${name} bertugas sebagai Bendahara Keuangan yang memverifikasi persetujuan pengisian dana kas kecil, mengelola pembayaran utang termin pemasok, penagihan piutang, serta penyusunan Laporan Keuangan dan CALK.`
+            : `${name} serves as Finance Treasurer handling petty cash funding approvals, payable/receivable settlements, and SAK EMKM financial reporting.`,
+        };
+      }
+      if (name.toLowerCase().includes('sinta') || name.toLowerCase().includes('gudang')) {
+        return {
+          photoKey: 'warehouse',
+          bio: isId
+            ? `${name} bertanggung jawab atas operasional Sub Sistem Pembelian, penerimaan batch stok FIFO/Moving Average, pengelolaan retur pembelian, dan akurasi nilai persediaan gudang STEPLAB.`
+            : `${name} manages Purchasing, FIFO batch receiving, purchase returns, and warehouse inventory valuation at STEPLAB.`,
+        };
+      }
+      return {
+        photoKey: 'cashier',
+        bio: isId
+          ? `${name} menangani Sub Sistem Penjualan di Kasir POS serta layanan workshop Pro Shoe Care STEPLAB, memastikan setiap penjualan barang, jasa perawatan, dan diskon tercatat akurat ke jurnal.`
+          : `${name} operates the Sales POS and Pro Shoe Care workshop counter at STEPLAB, ensuring accurate sales and service journal postings.`,
+      };
+    };
+
+    const authors: EmkmBackCoverAuthor[] = users.map((u) => {
+      const { bio, photoKey } = bioByRole(u.role, u.name);
+      const initials = u.name
+        .split(' ')
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((p) => p[0].toUpperCase())
+        .join('');
+      return {
+        id: u.id,
+        name: u.name,
+        roleLabel: formatUserRoleLabel(u.role, language),
+        jobTitle: u.jobTitle || formatUserRoleLabel(u.role, language),
+        bio,
+        initials,
+        photoKey,
+      };
+    });
+
+    return {
+      cover,
+      toc,
+      profile,
+      policies,
+      coaRows,
+      initialEvents: toEventRows(initialOpeningJournals),
+      allChronologicalEvents: toEventRows(sortedJournals),
+      purchaseSubsystem,
+      salesSubsystem,
+      reportingSubsystem,
+      incomeLines,
+      equityLines,
+      balanceLeftAssets,
+      balanceRightLiabilitiesEquity,
+      calkDataset,
+      authors,
     };
   }
 }

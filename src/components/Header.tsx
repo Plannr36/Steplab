@@ -13,6 +13,7 @@ import {
   BookOpen,
   LogOut,
   Lock,
+  ShoppingBag,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatUserRoleLabel } from '../services/erpStore';
@@ -22,6 +23,8 @@ interface HeaderProps {
   setActiveTab: (tab: string) => void;
   onResetData: () => void;
   onOpenUserAccess: (tab?: 'USERS' | 'PERMISSIONS' | 'GUIDE') => void;
+  buyerCartCount?: number;
+  onOpenBuyerCart?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -29,6 +32,8 @@ export const Header: React.FC<HeaderProps> = ({
   setActiveTab,
   onResetData,
   onOpenUserAccess,
+  buyerCartCount = 0,
+  onOpenBuyerCart,
 }) => {
   const {
     theme,
@@ -64,23 +69,37 @@ export const Header: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const navItems = [
-    { id: 'catalog', label: t.nav.catalog, locked: false },
-    { id: 'dashboard', label: t.nav.dashboard, locked: false },
-    { id: 'pos', label: t.nav.pos, locked: false },
-    { id: 'inventory', label: t.nav.inventory, locked: false },
-    { id: 'masterData', label: t.nav.masterData, locked: false },
-    { id: 'assets', label: t.nav.assets, locked: !hasPermission('MANAGE_ASSETS_AND_PAYROLL') },
-    { id: 'pettyCash', label: t.nav.pettyCash, locked: false },
-    { id: 'receivables', label: t.nav.receivables, locked: false },
-    { id: 'accounting', label: t.nav.accounting, locked: false },
-    { id: 'reports', label: t.nav.reports, locked: !hasPermission('VIEW_REPORTS') },
-  ];
-
   const isOwner = currentUser?.role === 'OWNER';
   const isTreasurer = currentUser?.role === 'TREASURER';
+  const isBuyer = currentUser?.role === 'BUYER';
   const roleLabel = formatUserRoleLabel(currentUser?.role, language);
   const canReset = hasPermission('MANAGE_MANUAL_JOURNAL_VOID');
+
+  const navItems = isBuyer
+    ? [
+        {
+          id: 'catalog',
+          label: language === 'id' ? 'Katalog & Belanja' : 'Catalog & Shop',
+          locked: false,
+        },
+        {
+          id: 'buyerOrders',
+          label: language === 'id' ? 'Riwayat Pesanan Saya' : 'My Orders',
+          locked: false,
+        },
+      ]
+    : [
+        { id: 'catalog', label: t.nav.catalog, locked: false },
+        { id: 'dashboard', label: t.nav.dashboard, locked: false },
+        { id: 'pos', label: t.nav.pos, locked: false },
+        { id: 'inventory', label: t.nav.inventory, locked: false },
+        { id: 'masterData', label: t.nav.masterData, locked: false },
+        { id: 'assets', label: t.nav.assets, locked: !hasPermission('MANAGE_ASSETS_AND_PAYROLL') },
+        { id: 'pettyCash', label: t.nav.pettyCash, locked: false },
+        { id: 'receivables', label: t.nav.receivables, locked: false },
+        { id: 'accounting', label: t.nav.accounting, locked: false },
+        { id: 'reports', label: t.nav.reports, locked: !hasPermission('VIEW_REPORTS') },
+      ];
 
   return (
     <header className="sticky top-0 z-30 w-full bg-neutral-950 text-white border-b-2 border-[#ED1C24] transition-colors">
@@ -125,8 +144,21 @@ export const Header: React.FC<HeaderProps> = ({
             })}
           </nav>
 
-          {/* Zone 3: Contained Right Utilities (Theme, Language, Active User, Reset) */}
+          {/* Zone 3: Contained Right Utilities (Cart for Buyers, Theme, Language, Active User, Reset) */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {isBuyer && onOpenBuyerCart && (
+              <button
+                type="button"
+                onClick={onOpenBuyerCart}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold text-white bg-[#ED1C24] hover:bg-[#C8161D] rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {language === 'id' ? 'Keranjang' : 'Cart'}
+                </span>
+                <span className="font-mono tabular-nums">({buyerCartCount})</span>
+              </button>
+            )}
             {/* Theme Mode Dropdown (System Auto / Light / Dark) */}
             <div className="relative shrink-0" ref={themeMenuRef}>
               <button
@@ -302,6 +334,8 @@ export const Header: React.FC<HeaderProps> = ({
                     <ShieldCheck className="w-3.5 h-3.5 text-[#ED1C24] shrink-0" />
                   ) : isTreasurer ? (
                     <ShieldCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  ) : isBuyer ? (
+                    <ShoppingBag className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   ) : (
                     <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   )}

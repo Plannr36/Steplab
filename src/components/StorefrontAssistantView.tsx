@@ -23,6 +23,9 @@ interface StorefrontAssistantViewProps {
   onAddProductToPOS: (productId: string) => void;
   onAddServiceToPOS: (serviceId: string) => void;
   onOpenPOS: () => void;
+  isBuyerMode?: boolean;
+  buyerCartCount?: number;
+  onOpenBuyerCart?: () => void;
 }
 
 interface ChatMessage {
@@ -36,6 +39,9 @@ export const StorefrontAssistantView: React.FC<StorefrontAssistantViewProps> = (
   onAddProductToPOS,
   onAddServiceToPOS,
   onOpenPOS,
+  isBuyerMode = false,
+  buyerCartCount = 0,
+  onOpenBuyerCart,
 }) => {
   const { t, formatCurrency, language } = useApp();
 
@@ -255,11 +261,17 @@ export const StorefrontAssistantView: React.FC<StorefrontAssistantViewProps> = (
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onOpenPOS}
+                onClick={isBuyerMode && onOpenBuyerCart ? onOpenBuyerCart : onOpenPOS}
                 className="px-4 py-2.5 text-xs font-bold bg-[#ED1C24] hover:bg-[#C8161D] text-white rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>{t.storefront.openPosCta}</span>
+                <span>
+                  {isBuyerMode
+                    ? language === 'id'
+                      ? `Keranjang & Checkout (${buyerCartCount})`
+                      : `Cart & Checkout (${buyerCartCount})`
+                    : t.storefront.openPosCta}
+                </span>
               </button>
               <button
                 type="button"
@@ -438,7 +450,13 @@ export const StorefrontAssistantView: React.FC<StorefrontAssistantViewProps> = (
                           }`}
                         >
                           <ShoppingBag className="w-3.5 h-3.5" />
-                          <span>{t.storefront.orderInPos}</span>
+                          <span>
+                            {isBuyerMode
+                              ? language === 'id'
+                                ? 'Tambah ke Keranjang'
+                                : 'Add to Cart'
+                              : t.storefront.orderInPos}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -516,7 +534,11 @@ export const StorefrontAssistantView: React.FC<StorefrontAssistantViewProps> = (
                               : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed'
                           }`}
                         >
-                          {t.storefront.orderInPos}
+                          {isBuyerMode
+                            ? language === 'id'
+                              ? 'Tambah ke Keranjang'
+                              : 'Add to Cart'
+                            : t.storefront.orderInPos}
                         </button>
                         <button
                           type="button"
@@ -598,7 +620,13 @@ export const StorefrontAssistantView: React.FC<StorefrontAssistantViewProps> = (
                           onClick={() => onAddServiceToPOS(srv.id)}
                           className="px-3 py-1.5 text-xs font-bold bg-[#ED1C24] hover:bg-[#C8161D] text-white rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          <span>{t.storefront.bookServicePos}</span>
+                          <span>
+                            {isBuyerMode
+                              ? language === 'id'
+                                ? 'Pesan Jasa'
+                                : 'Book Service'
+                              : t.storefront.bookServicePos}
+                          </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       </div>

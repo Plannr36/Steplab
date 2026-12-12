@@ -21,6 +21,14 @@ interface AppContextType {
   staffPermissions: StaffPermissionPolicy;
   hasPermission: (key: PermissionKey) => boolean;
   login: (identifier: string, password: string) => { success: boolean; user?: UserAccount; message?: string };
+  registerBuyer: (params: {
+    name: string;
+    username: string;
+    password: string;
+    confirmPassword: string;
+    phone?: string;
+    address?: string;
+  }) => { success: boolean; user?: UserAccount; message?: string };
   loginQuickDemo: (userId: string) => UserAccount;
   logout: () => void;
   refreshAuth: () => void;
@@ -124,6 +132,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return res;
   }, [refreshAuth]);
 
+  const registerBuyer = useCallback(
+    (params: {
+      name: string;
+      username: string;
+      password: string;
+      confirmPassword: string;
+      phone?: string;
+      address?: string;
+    }) => {
+      const res = erpService.registerBuyer(params);
+      if (res.success) {
+        refreshAuth();
+      }
+      return res;
+    },
+    [refreshAuth]
+  );
+
   const loginQuickDemo = useCallback((userId: string) => {
     const u = erpService.loginQuickDemo(userId);
     refreshAuth();
@@ -165,6 +191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         staffPermissions,
         hasPermission,
         login,
+        registerBuyer,
         loginQuickDemo,
         logout,
         refreshAuth,

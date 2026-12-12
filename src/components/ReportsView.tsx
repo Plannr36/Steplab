@@ -26,6 +26,7 @@ import { erpService, formatDate, formatUserRoleLabel } from '../services/erpStor
 import { downloadFinancialStatementsExcel } from '../utils/excelExporter';
 import { useApp } from '../context/AppContext';
 import { ExtractExcelWorkspace } from './ExtractExcelWorkspace';
+import { EmkmBusinessProcessReportView } from './EmkmBusinessProcessReportView';
 import { AccessRestrictedView } from './AccessRestrictedView';
 
 interface ReportsViewProps {
@@ -49,7 +50,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     currentUser?.role === 'TREASURER' ||
     hasPermission('MANAGE_MANUAL_JOURNAL_VOID');
 
-  const [reportMode, setReportMode] = React.useState<'STATEMENTS' | 'EXCEL_EXTRACT'>('STATEMENTS');
+  const [reportMode, setReportMode] = React.useState<'STATEMENTS' | 'EMKM_DOCUMENT' | 'EXCEL_EXTRACT'>('STATEMENTS');
   const [showDiscountGuide, setShowDiscountGuide] = React.useState<boolean>(false);
   const [isExportingStatements, setIsExportingStatements] = React.useState<boolean>(false);
   const [exportFeedback, setExportFeedback] = React.useState<{
@@ -90,6 +91,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       resolvedData.prepaidInsurances,
       resolvedData.products,
       resolvedData.inventoryBatches,
+      resolvedData.calkSectionOverrides,
+      resolvedData.calkCustomNotes,
+      resolvedData.pettyCashConfig,
+    ]
+  );
+
+  const emkmReportDataset = React.useMemo(
+    () => erpService.buildEmkmBusinessProcessReportDataset(language),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      language,
+      resolvedData.journalEntries,
+      resolvedData.chartOfAccounts,
+      resolvedData.products,
+      resolvedData.services,
+      resolvedData.vendors,
+      resolvedData.customers,
+      resolvedData.purchaseOrders,
+      resolvedData.purchaseReturns,
+      resolvedData.salesOrders,
+      resolvedData.salesReturns,
+      resolvedData.receivables,
+      resolvedData.payables,
+      resolvedData.fixedAssets,
+      resolvedData.prepaidInsurances,
+      resolvedData.users,
       resolvedData.calkSectionOverrides,
       resolvedData.calkCustomNotes,
       resolvedData.pettyCashConfig,
@@ -387,6 +414,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setReportMode('EMKM_DOCUMENT')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                reportMode === 'EMKM_DOCUMENT'
+                  ? 'bg-[#1E3A8A] text-white shadow-xs'
+                  : 'text-[#1E3A8A] dark:text-[#93C5FD] hover:text-blue-950 dark:hover:text-white'
+              }`}
+            >
+              <ScrollText className="w-3.5 h-3.5" />
+              <span>
+                {language === 'id' ? 'Dokumen Proses Bisnis EMKM' : 'EMKM Business Process Doc'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setReportMode('EXCEL_EXTRACT')}
               className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 reportMode === 'EXCEL_EXTRACT'
@@ -489,6 +530,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             }
           />
         )
+      ) : reportMode === 'EMKM_DOCUMENT' ? (
+        <EmkmBusinessProcessReportView
+          dataset={emkmReportDataset}
+          language={language}
+          formatCurrency={formatCurrency}
+        />
       ) : (
       <div className="bg-white dark:bg-[#0F172A] rounded-2xl p-6 sm:p-8 border border-slate-200/90 dark:border-[#334155] shadow-sm space-y-8 transition-colors">
         {/* Document Header for Print / Official Display */}
@@ -1517,6 +1564,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               ? 'text-blue-700 dark:text-[#E2E8F0]'
                               : je.createdByRole === 'TREASURER'
                               ? 'text-indigo-700 dark:text-indigo-300'
+                              : je.createdByRole === 'BUYER'
+                              ? 'text-amber-700 dark:text-amber-300'
                               : 'text-emerald-700 dark:text-[#34D399]'
                           }`}
                         >

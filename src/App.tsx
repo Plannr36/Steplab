@@ -26,8 +26,10 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginGateView } from './components/LoginGateView';
 import { AccessRestrictedView } from './components/AccessRestrictedView';
 import { UserAccessModal } from './components/UserAccessModal';
+import { BuyerCartDrawer } from './components/BuyerCartDrawer';
+import { BuyerOrdersView } from './components/BuyerOrdersView';
 import { erpService, formatUserRoleLabel } from './services/erpStore';
-import { ERPData, FinancialStatements, SalesOrder, JournalEntry } from './types/erp';
+import { ERPData, FinancialStatements, SalesOrder, JournalEntry, BuyerCartItem } from './types/erp';
 import { AppProvider, useApp } from './context/AppContext';
 
 export interface QueuedPOSItem {
@@ -59,6 +61,9 @@ function AppContent() {
   const [isUserAccessOpen, setIsUserAccessOpen] = useState(false);
   const [userAccessTab, setUserAccessTab] = useState<'USERS' | 'PERMISSIONS' | 'GUIDE'>('USERS');
   const [restrictedNotice, setRestrictedNotice] = useState<{ title: string; message: string; hint?: string } | null>(null);
+  const [buyerCart, setBuyerCart] = useState<BuyerCartItem[]>([]);
+  const [isBuyerCartOpen, setIsBuyerCartOpen] = useState(false);
+  const [buyerToast, setBuyerToast] = useState<string | null>(null);
 
   const refreshData = () => {
     setData({ ...erpService.getData() });
@@ -66,20 +71,44 @@ function AppContent() {
   };
 
   useEffect(() => {
+    if (currentUser?.role === 'BUYER') {
+      if (activeTab !== 'catalog' && activeTab !== 'buyerOrders') {
+        setActiveTab('catalog');
+      }
+      return;
+    }
     if (currentUser?.role === 'STAFF' && activeTab === 'reports' && !hasPermission('VIEW_REPORTS')) {
       setActiveTab('pos');
+    } else if (activeTab === 'buyerOrders') {
+      setActiveTab('catalog');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.role]);
+
+  useEffect(() => {
+    setBuyerCart([]);
+    setIsBuyerCartOpen(false);
+    setBuyerToast(null);
   }, [currentUser?.id]);
 
   if (!currentUser) {
     return <LoginGateView />;
   }
 
+  const isBuyer = currentUser.role === 'BUYER';
   const canCapital = hasPermission('MANAGE_CAPITAL_EQUITY');
   const canAdjustExpense = hasPermission('MANAGE_MANUAL_JOURNAL_VOID');
   const canReset = hasPermission('MANAGE_MANUAL_JOURNAL_VOID');
   const canAssets = hasPermission('MANAGE_ASSETS_AND_PAYROLL');
   const canReports = hasPermission('VIEW_REPORTS');
+
+  const stockMap: Record<string, number> = {};
+  for (const p of data.products) {
+    stockMap[p.id] = data.inventoryBatches
+      .filter((b) => b.productId === p.id && b.qtyRemaining > 0)
+      .reduce((sum, b) => sum + b.qtyRemaining, 0);
+  }
+  const buyerCartCount = buyerCart.reduce((sum, item) => sum + item.qty, 0);
 
   const handleOpenUserAccess = (tab: 'USERS' | 'PERMISSIONS' | 'GUIDE' = 'USERS') => {
     setUserAccessTab(currentUser.role === 'OWNER' ? tab : 'GUIDE');
@@ -159,13 +188,99 @@ function AppContent() {
   };
 
   const handleAddProductToPOS = (productId: string) => {
+    if (isBuyer) {
+      const product = data.products.find((p) => p.id === productId);
+      if (!product) return;
+      const available = stockMap[productId] || 0;
+      if (available <= 0) return;
+      setBuyerCart((prev) => {
+        const idx = prev.findIndex((i) => i.productId === productId && i.itemKind === 'PRODUCT');
+        if (idx >= 0) {
+          const nextQty = Math.min(available, prev[idx].qty + 1);
+          const next = [...prev];
+          next[idx] = { ...next[idx], qty: nextQty };
+          return next;
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            itemKind: 'PRODUCT',
+            name: product.name,
+            unitPrice: product.defaultPrice,
+            qty: 1,
+            unit: product.unit,
+            skuOrCode: product.sku,
+            imageKey: product.imageKey,
+          },
+        ];
+      });
+      setBuyerToast(
+        language === 'id'
+          ? `"${product.name}" ditambahkan ke keranjang belanja.`
+          : `"${product.name}" added to your cart.`
+      );
+      return;
+    }
     setQueuedPOSItem({ id: productId, kind: 'PRODUCT', nonce: Date.now() });
     setActiveTab('pos');
   };
 
   const handleAddServiceToPOS = (serviceId: string) => {
+    if (isBuyer) {
+      const srv = (data.services || []).find((s) => s.id === serviceId);
+      if (!srv) return;
+      const srvName = language === 'en' ? srv.nameEn : srv.name;
+      setBuyerCart((prev) => {
+        const idx = prev.findIndex((i) => i.productId === serviceId && i.itemKind === 'SERVICE');
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], qty: next[idx].qty + 1 };
+          return next;
+        }
+        return [
+          ...prev,
+          {
+            productId: srv.id,
+            itemKind: 'SERVICE',
+            name: srvName,
+            unitPrice: srv.price,
+            qty: 1,
+            unit: 'jasa',
+            skuOrCode: srv.code,
+            imageKey: 'care',
+          },
+        ];
+      });
+      setBuyerToast(
+        language === 'id'
+          ? `Layanan "${srvName}" ditambahkan ke keranjang belanja.`
+          : `Service "${srvName}" added to your cart.`
+      );
+      return;
+    }
     setQueuedPOSItem({ id: serviceId, kind: 'SERVICE', nonce: Date.now() });
     setActiveTab('pos');
+  };
+
+  const handleUpdateBuyerCartQty = (
+    productId: string,
+    itemKind: 'PRODUCT' | 'SERVICE',
+    nextQty: number
+  ) => {
+    setBuyerCart((prev) =>
+      prev.map((item) =>
+        item.productId === productId && item.itemKind === itemKind
+          ? { ...item, qty: Math.max(1, nextQty) }
+          : item
+      )
+    );
+  };
+
+  const handleRemoveBuyerCartItem = (productId: string, itemKind: 'PRODUCT' | 'SERVICE') => {
+    setBuyerCart((prev) =>
+      prev.filter((item) => !(item.productId === productId && item.itemKind === itemKind))
+    );
   };
 
   const isBalanced = finStatements.balanceSheet.isBalanced;
@@ -179,15 +294,48 @@ function AppContent() {
       {/* Top Header (Strictly Contained) */}
       <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          if (isBuyer && tab !== 'catalog' && tab !== 'buyerOrders') {
+            setActiveTab('catalog');
+            return;
+          }
+          setActiveTab(tab);
+        }}
         onResetData={handleResetData}
         onOpenUserAccess={handleOpenUserAccess}
+        buyerCartCount={buyerCartCount}
+        onOpenBuyerCart={isBuyer ? () => setIsBuyerCartOpen(true) : undefined}
       />
 
       {/* Main Content Viewport */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-        {/* Contained Workspace Action & Balance Strip (Shown on ERP views) */}
-        {activeTab !== 'catalog' && (
+        {isBuyer && buyerToast && (
+          <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+            <span className="font-semibold text-emerald-900 dark:text-emerald-200 inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{buyerToast}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsBuyerCartOpen(true)}
+                className="px-3 py-1 rounded-md bg-[#ED1C24] hover:bg-[#C8161D] text-white font-bold cursor-pointer"
+              >
+                {language === 'id' ? `Buka Keranjang (${buyerCartCount})` : `Open Cart (${buyerCartCount})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBuyerToast(null)}
+                className="text-emerald-700 dark:text-emerald-300 hover:underline font-medium cursor-pointer"
+              >
+                {language === 'id' ? 'Tutup' : 'Dismiss'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Contained Workspace Action & Balance Strip (Shown on internal ERP views only) */}
+        {!isBuyer && activeTab !== 'catalog' && (
           <div className="bg-[#F5F5F7] dark:bg-neutral-900 rounded-2xl px-4 py-3 border border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 no-print">
             <div
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
@@ -256,10 +404,17 @@ function AppContent() {
             onAddProductToPOS={handleAddProductToPOS}
             onAddServiceToPOS={handleAddServiceToPOS}
             onOpenPOS={() => setActiveTab('pos')}
+            isBuyerMode={isBuyer}
+            buyerCartCount={buyerCartCount}
+            onOpenBuyerCart={isBuyer ? () => setIsBuyerCartOpen(true) : undefined}
           />
         )}
 
-        {activeTab === 'dashboard' && (
+        {isBuyer && activeTab === 'buyerOrders' && (
+          <BuyerOrdersView data={data} onGoToCatalog={() => setActiveTab('catalog')} />
+        )}
+
+        {!isBuyer && activeTab === 'dashboard' && (
           <DashboardView
             data={data}
             finStatements={finStatements}
@@ -269,7 +424,7 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'pos' && (
+        {!isBuyer && activeTab === 'pos' && (
           <POSView
             data={data}
             onCheckoutSuccess={handleCheckoutSuccess}
@@ -279,7 +434,7 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'inventory' && (
+        {!isBuyer && activeTab === 'inventory' && (
           <InventoryView
             data={data}
             onOpenRestock={() => setIsRestockOpen(true)}
@@ -287,7 +442,7 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'masterData' && (
+        {!isBuyer && activeTab === 'masterData' && (
           <MasterDataView
             data={data}
             onRefreshData={refreshData}
@@ -297,7 +452,7 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'assets' &&
+        {!isBuyer && activeTab === 'assets' &&
           (canAssets ? (
             <AssetsView data={data} onRefreshData={refreshData} />
           ) : (
@@ -321,15 +476,15 @@ function AppContent() {
             />
           ))}
 
-        {activeTab === 'pettyCash' && (
+        {!isBuyer && activeTab === 'pettyCash' && (
           <PettyCashView data={data} onRefreshData={refreshData} />
         )}
 
-        {activeTab === 'receivables' && (
+        {!isBuyer && activeTab === 'receivables' && (
           <AccountsReceivableView data={data} onRefreshData={refreshData} />
         )}
 
-        {activeTab === 'accounting' && (
+        {!isBuyer && activeTab === 'accounting' && (
           <AccountingView
             data={data}
             accountBalances={finStatements.balances}
@@ -340,7 +495,7 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'reports' &&
+        {!isBuyer && activeTab === 'reports' &&
           (canReports ? (
             <ReportsView
               data={data}
@@ -404,37 +559,59 @@ function AppContent() {
         </div>
       </footer>
 
-      {/* Modals */}
-      <RestockModal
-        isOpen={isRestockOpen}
-        onClose={() => setIsRestockOpen(false)}
-        products={data.products}
-        vendors={data.vendors}
-        onSuccess={refreshData}
-      />
+      {/* External Buyer Cart Drawer */}
+      {isBuyer && (
+        <BuyerCartDrawer
+          isOpen={isBuyerCartOpen}
+          onClose={() => setIsBuyerCartOpen(false)}
+          cartItems={buyerCart}
+          stockMap={stockMap}
+          onUpdateQty={handleUpdateBuyerCartQty}
+          onRemoveItem={handleRemoveBuyerCartItem}
+          onClearCart={() => setBuyerCart([])}
+          onOrderConfirmed={() => {
+            setBuyerToast(null);
+            refreshData();
+          }}
+          onViewOrderHistory={() => setActiveTab('buyerOrders')}
+        />
+      )}
 
-      <ExpenseModal
-        isOpen={isExpenseOpen}
-        onClose={() => setIsExpenseOpen(false)}
-        accounts={data.chartOfAccounts}
-        onSuccess={refreshData}
-        initialMode={expenseModalMode}
-        initialExpenseId={expenseModalInitialId}
-      />
+      {/* Internal ERP Modals */}
+      {!isBuyer && (
+        <>
+          <RestockModal
+            isOpen={isRestockOpen}
+            onClose={() => setIsRestockOpen(false)}
+            products={data.products}
+            vendors={data.vendors}
+            onSuccess={refreshData}
+          />
 
-      <CapitalModal
-        isOpen={isCapitalOpen}
-        onClose={() => setIsCapitalOpen(false)}
-        accounts={data.chartOfAccounts}
-        onSuccess={refreshData}
-      />
+          <ExpenseModal
+            isOpen={isExpenseOpen}
+            onClose={() => setIsExpenseOpen(false)}
+            accounts={data.chartOfAccounts}
+            onSuccess={refreshData}
+            initialMode={expenseModalMode}
+            initialExpenseId={expenseModalInitialId}
+          />
 
-      <InvoiceSuccessModal
-        isOpen={isInvoiceModalOpen}
-        onClose={() => setIsInvoiceModalOpen(false)}
-        order={lastSuccessOrder}
-        journal={lastSuccessJournal}
-      />
+          <CapitalModal
+            isOpen={isCapitalOpen}
+            onClose={() => setIsCapitalOpen(false)}
+            accounts={data.chartOfAccounts}
+            onSuccess={refreshData}
+          />
+
+          <InvoiceSuccessModal
+            isOpen={isInvoiceModalOpen}
+            onClose={() => setIsInvoiceModalOpen(false)}
+            order={lastSuccessOrder}
+            journal={lastSuccessJournal}
+          />
+        </>
+      )}
 
       <UserAccessModal
         isOpen={isUserAccessOpen}

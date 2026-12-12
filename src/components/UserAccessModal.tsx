@@ -69,7 +69,7 @@ export const UserAccessModal: React.FC<UserAccessModalProps> = ({
     setEditingId(u.id);
     setName(u.name);
     setUsername(u.username);
-    setPassword(u.password);
+    setPassword('');
     setRole(u.role);
     setJobTitle(u.jobTitle);
     setFeedback(null);
@@ -386,6 +386,8 @@ export const UserAccessModal: React.FC<UserAccessModalProps> = ({
                                   ? 'text-[#ED1C24] dark:text-red-400'
                                   : u.role === 'TREASURER'
                                   ? 'text-blue-700 dark:text-blue-400'
+                                  : u.role === 'BUYER'
+                                  ? 'text-amber-700 dark:text-amber-400'
                                   : 'text-emerald-700 dark:text-emerald-400'
                               }`}
                             >
@@ -504,11 +506,17 @@ export const UserAccessModal: React.FC<UserAccessModalProps> = ({
                       Password / PIN
                     </label>
                     <input
-                      type="text"
+                      type="password"
                       required={!editingId}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="min. 4 karakter"
+                      placeholder={
+                        editingId
+                          ? language === 'id'
+                            ? 'Kosongkan jika tetap'
+                            : 'Leave blank to keep'
+                          : 'min. 4 karakter'
+                      }
                       className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
@@ -518,12 +526,27 @@ export const UserAccessModal: React.FC<UserAccessModalProps> = ({
                     </label>
                     <select
                       value={role}
-                      onChange={(e) => setRole(e.target.value as UserRole)}
+                      onChange={(e) => {
+                        const nextRole = e.target.value as UserRole;
+                        setRole(nextRole);
+                        if (!editingId) {
+                          setJobTitle(
+                            nextRole === 'BUYER'
+                              ? 'Pembeli Eksternal'
+                              : nextRole === 'TREASURER'
+                              ? 'Bendahara Keuangan'
+                              : nextRole === 'OWNER'
+                              ? 'Pemilik Usaha'
+                              : 'Kasir & Jasa Cuci'
+                          );
+                        }
+                      }}
                       className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     >
                       <option value="STAFF">{language === 'id' ? 'Karyawan / Kasir' : 'Staff / Cashier'}</option>
                       <option value="TREASURER">{language === 'id' ? 'Bendahara' : 'Treasurer'}</option>
                       <option value="OWNER">{language === 'id' ? 'Pemilik' : 'Owner'}</option>
+                      <option value="BUYER">{language === 'id' ? 'Pembeli Eksternal' : 'External Buyer'}</option>
                     </select>
                   </div>
                 </div>
@@ -607,40 +630,77 @@ export const UserAccessModal: React.FC<UserAccessModalProps> = ({
           )}
 
           {activeTab === 'GUIDE' && (
-            <div className="space-y-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
-                <div className="font-bold text-slate-900 dark:text-white">
-                  1. {language === 'id' ? 'Pembagian Tanggung Jawab Harian' : 'Daily Role Boundaries'}
+            currentUser?.role === 'BUYER' ? (
+              <div className="space-y-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    1. {language === 'id' ? 'Jelajahi Katalog & Asisten Toko AI' : 'Browse Catalog & AI Store Assistant'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Gunakan menu Katalog & Belanja untuk melihat sepatu, suku cadang outsole, dan layanan perawatan sepatu beserta ketersediaan stok secara langsung. Anda juga dapat bertanya kepada Asisten Toko AI untuk rekomendasi ukuran atau layanan cuci yang tepat.'
+                      : 'Use the Catalog & Shop tab to browse sneakers, outsole parts, and shoe care services with live stock availability. You can also ask the AI Store Assistant for sizing or treatment recommendations.'}
+                  </p>
                 </div>
-                <p>
-                  {language === 'id'
-                    ? 'Karyawan / Kasir bertugas melayani penjualan POS, jasa cuci, restock FIFO, pelunasan piutang reguler, serta pengajuan pengisian kas kecil. Bendahara berwenang menyetujui atau menolak pengisian kas kecil dari kasir/karyawan dan mengelola laporan operasional. Pemilik memegang kendali penuh atas seluruh sistem termasuk COA, Ekuitas/Dividen, dan Kelola Pengguna.'
-                    : 'Staff/Cashiers handle POS, shoe care, FIFO restock, regular collections, and petty cash funding requests. Treasurers approve or reject petty cash funding requests and manage financial reports/operations. Owners hold full control over COA, Equity/Dividends, and User Management.'}
-                </p>
-              </div>
 
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
-                <div className="font-bold text-slate-900 dark:text-white">
-                  2. {language === 'id' ? 'Jejak Penginput di Form Konfirmasi, Jurnal & Excel' : 'Creator Audit Trail in Forms, Journals & Excel'}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    2. {language === 'id' ? 'Keranjang Belanja & Checkout Instan' : 'Shopping Cart & Instant Checkout'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Tambahkan produk atau jasa ke Keranjang, sesuaikan jumlah pesanan, lalu pilih metode pembayaran Transfer / QRIS atau Tunai / COD. Pesanan langsung memotong stok resmi toko dan menerbitkan Nota Pembelian Resmi.'
+                      : 'Add products or services to your Cart, adjust quantities, and choose Bank Transfer / QRIS or Cash / COD. Confirmed orders update official store inventory immediately and issue an official receipt.'}
+                  </p>
                 </div>
-                <p>
-                  {language === 'id'
-                    ? 'Setiap Form Konfirmasi Pra-Posting menampilkan identitas "Penginput / Pembuat Transaksi" (Nama & Peran) sebelum jurnal diposting. Identitas tersebut tersimpan permanen di Jurnal Umum, Laporan Pemilik, serta kolom Penginput / Peran saat Extract ke Excel.'
-                    : 'Every Pre-Posting Confirmation Form displays the active Creator (Name & Role) prior to posting. This attribution is stored permanently on Journal Entries, Owner Reports, and the Creator / Role column in Excel exports.'}
-                </p>
-              </div>
 
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
-                <div className="font-bold text-slate-900 dark:text-white">
-                  3. {language === 'id' ? 'Fleksibilitas Toggle Izin oleh Pemilik' : 'Flexible Owner Permission Toggles'}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    3. {language === 'id' ? 'Pantau Riwayat & Nota Pesanan Saya' : 'Track My Order History & Receipts'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Buka tab Riwayat Pesanan Saya kapan saja untuk meninjau seluruh transaksi yang terhubung dengan akun Anda, memfilter nomor pesanan, serta mencetak ulang nota pembelian.'
+                      : 'Open My Orders anytime to review transactions linked to your account, search order numbers, and print purchase receipts.'}
+                  </p>
                 </div>
-                <p>
-                  {language === 'id'
-                    ? 'Jika suatu saat karyawan senior dipercaya melihat Laporan Keuangan atau melakukan Extract Excel / Pelunasan Utang Pemasok, Pemilik cukup mengaktifkan toggle pada tab "Toggle Hak Akses Karyawan" tanpa perlu mengubah kode.'
-                    : 'Whenever a senior staff member needs access to Reports, Excel Export, or Supplier Payables, the Owner can enable the corresponding toggle under Staff Permission Toggles immediately.'}
-                </p>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    1. {language === 'id' ? 'Pembagian Tanggung Jawab Peran' : 'Role Boundaries & External Buyers'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Pembeli Eksternal (daftar mandiri atau dibuat Pemilik) hanya mengakses Katalog, Asisten AI, Checkout, dan Riwayat Pesanan pribadinya. Karyawan / Kasir melayani POS, jasa cuci, restock FIFO, dan kas kecil rutin. Bendahara menyetujui pengisian kas kecil dan mengelola laporan keuangan. Pemilik memegang kendali penuh atas COA, Ekuitas/Dividen, dan Kelola Pengguna.'
+                      : 'External Buyers only access the Catalog, AI Assistant, Checkout, and their own Order History. Staff/Cashiers handle POS, shoe care, FIFO restock, and routine petty cash. Treasurers approve petty cash requests and manage reports. Owners hold full control over COA, Equity/Dividends, and User Management.'}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    2. {language === 'id' ? 'Jejak Penginput di Form Konfirmasi, Jurnal & Excel' : 'Creator Audit Trail in Forms, Journals & Excel'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Setiap Form Konfirmasi Pra-Posting menampilkan identitas "Penginput / Pembuat Transaksi" (Nama & Peran) sebelum jurnal diposting. Pesanan dari Pembeli Eksternal juga otomatis tercatat pada Sales Order, stok FIFO, dan Jurnal Umum dengan peran Pembeli.'
+                      : 'Every Pre-Posting Confirmation Form displays the active Creator (Name & Role) prior to posting. External Buyer checkouts automatically post to Sales Orders, FIFO inventory, and the General Journal with the Buyer role.'}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    3. {language === 'id' ? 'Fleksibilitas Toggle Izin oleh Pemilik' : 'Flexible Owner Permission Toggles'}
+                  </div>
+                  <p>
+                    {language === 'id'
+                      ? 'Jika suatu saat karyawan senior dipercaya melihat Laporan Keuangan atau melakukan Extract Excel / Pelunasan Utang Pemasok, Pemilik cukup mengaktifkan toggle pada tab "Toggle Hak Akses Karyawan" tanpa perlu mengubah kode.'
+                      : 'Whenever a senior staff member needs access to Reports, Excel Export, or Supplier Payables, the Owner can enable the corresponding toggle under Staff Permission Toggles immediately.'}
+                  </p>
+                </div>
+              </div>
+            )
           )}
         </div>
 

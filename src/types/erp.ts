@@ -2,8 +2,8 @@ export type AccountType = 'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'COGS' 
 export type NormalBalance = 'DEBIT' | 'CREDIT';
 export type ReportPosition = 'BALANCE_SHEET' | 'INCOME_STATEMENT';
 
-// --- AUTHENTICATION & ROLE-BASED ACCESS CONTROL (PEMILIK, BENDAHARA, KARYAWAN) ---
-export type UserRole = 'OWNER' | 'TREASURER' | 'STAFF';
+// --- AUTHENTICATION & ROLE-BASED ACCESS CONTROL (PEMILIK, BENDAHARA, KARYAWAN, PEMBELI EKSTERNAL) ---
+export type UserRole = 'OWNER' | 'TREASURER' | 'STAFF' | 'BUYER';
 
 export interface UserAccount {
   id: string;
@@ -12,9 +12,23 @@ export interface UserAccount {
   password: string;
   role: UserRole;
   jobTitle: string;
+  linkedCustomerId?: string;
+  phone?: string;
+  address?: string;
   isActive: boolean;
   isSystemDefault?: boolean;
   createdAt: string;
+}
+
+export interface BuyerCartItem {
+  productId: string;
+  itemKind: 'PRODUCT' | 'SERVICE';
+  name: string;
+  unitPrice: number;
+  qty: number;
+  unit: string;
+  skuOrCode: string;
+  imageKey?: Product['imageKey'];
 }
 
 export type PermissionKey =
@@ -1310,6 +1324,152 @@ export interface SingleEntryAutoPostedResult {
     isBalanced: boolean;
   };
 }
+
+// --- COMPLETE EMKM BUSINESS PROCESS & ACCOUNTING REPORT (13-PAGE FORMAT) ---
+export interface EmkmReportCover {
+  programTitle: string;
+  tagline: string;
+  conceptualTeam: string[];
+  entityName: string;
+  businessFields: string[];
+  headOffice: string;
+  periodLabel: string;
+  generatedAt: string;
+}
+
+export interface EmkmTocItem {
+  id: string;
+  sectionNo: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface EmkmProfileSection {
+  summaryParagraph: string;
+  shortDescription: string;
+  facts: { label: string; value: string }[];
+  highlights: { title: string; detail: string }[];
+}
+
+export interface EmkmPolicyItem {
+  code: string;
+  title: string;
+  description: string;
+}
+
+export interface EmkmCoaRow {
+  code: string;
+  name: string;
+  accountType: AccountType;
+  normal: NormalBalance;
+  description: string;
+}
+
+export interface EmkmEventRow {
+  no: number;
+  id: string;
+  date: string;
+  formattedDate: string;
+  refNo: string;
+  eventDescription: string;
+  categoryLabel: string;
+  amount: number;
+}
+
+export interface EmkmEventJournalRow {
+  kode: string;
+  tanggal: string;
+  accountName: string;
+  isCredit: boolean;
+  dr: number;
+  cr: number;
+  pr: string;
+  check: string;
+}
+
+export interface EmkmEventLedgerRow {
+  kode: string;
+  tanggal: string;
+  memo: string;
+  dr: number;
+  cr: number;
+  rb: number;
+  isCurrentEvent: boolean;
+}
+
+export interface EmkmEventLedgerAccountBlock {
+  side: 'DEBIT' | 'CREDIT';
+  accountCode: string;
+  accountName: string;
+  normal: NormalBalance;
+  rows: EmkmEventLedgerRow[];
+  endingBalance: number;
+}
+
+export interface EmkmProcessedEvent {
+  eventNumber: number;
+  journalId: string;
+  refNo: string;
+  date: string;
+  formattedDate: string;
+  title: string;
+  memo: string;
+  amount: number;
+  journalRows: EmkmEventJournalRow[];
+  debitLedgers: EmkmEventLedgerAccountBlock[];
+  creditLedgers: EmkmEventLedgerAccountBlock[];
+}
+
+export interface EmkmSubsystemSection {
+  key: 'PURCHASE' | 'SALES' | 'REPORTING';
+  title: string;
+  useCaseAndProcess: string[];
+  formsAndReports: { name: string; role: string }[];
+  standardJournals: { code: string; name: string; pattern: string }[];
+  dataStorage: { storeName: string; recordCount: number; description: string }[];
+  events: EmkmEventRow[];
+  processedEvents: EmkmProcessedEvent[];
+}
+
+export interface EmkmStatementNoteLine {
+  code: string;
+  label: string;
+  amount: number;
+  noteRef: string;
+  isTotal?: boolean;
+  isSectionHeader?: boolean;
+  isNegative?: boolean;
+}
+
+export interface EmkmBackCoverAuthor {
+  id: string;
+  name: string;
+  roleLabel: string;
+  jobTitle: string;
+  bio: string;
+  initials: string;
+  photoKey: 'owner' | 'treasurer' | 'cashier' | 'warehouse';
+}
+
+export interface EmkmBusinessProcessReportDataset {
+  cover: EmkmReportCover;
+  toc: EmkmTocItem[];
+  profile: EmkmProfileSection;
+  policies: EmkmPolicyItem[];
+  coaRows: EmkmCoaRow[];
+  initialEvents: EmkmEventRow[];
+  allChronologicalEvents: EmkmEventRow[];
+  purchaseSubsystem: EmkmSubsystemSection;
+  salesSubsystem: EmkmSubsystemSection;
+  reportingSubsystem: EmkmSubsystemSection;
+  incomeLines: EmkmStatementNoteLine[];
+  equityLines: EmkmStatementNoteLine[];
+  balanceLeftAssets: EmkmStatementNoteLine[];
+  balanceRightLiabilitiesEquity: EmkmStatementNoteLine[];
+  calkDataset: FinancialStatementsCalkDataset;
+  authors: EmkmBackCoverAuthor[];
+}
+
 
 
 
